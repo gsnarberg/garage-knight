@@ -63,7 +63,7 @@ const CODES = { se: "sedan", su: "suv", h: "hatchback", co: "coupe", cv: "conver
   x: "connected", b: "balanced", s: "smooth", c: "commanding", sc: "sculpted", mi: "minimal", ag: "aggressive", re: "retro",
   ru: "rugged", el: "elegant", pr: "premium", qu: "quiet", te: "tech", vi: "visibility" };
 const LEVEL = { h: "high", m: "mid", l: "low" };
-function expandCar([mi, model, fam, base, y0, y1, body, seats, pw, flags, mpg, range, lo, hi, drive, aes, cabin, r, avail, gaps], makes) {
+export function expandCar([mi, model, fam, base, y0, y1, body, seats, pw, flags, mpg, range, lo, hi, drive, aes, cabin, r, avail, gaps], makes) {
   const make = makes[mi], years = gaps ? gaps.replace(/-/g, "–").replace(/,/g, ", ") : y0 === y1 ? String(y0) : y0 + "–" + y1;
   const split = (str) => (str ? str.split(",").map((k) => CODES[k]) : []);
   const kind = CODES[body] === "suv" ? "SUV" : CODES[body];
@@ -205,7 +205,7 @@ function priceTier(a) {
   return [lo, hi];
 }
 
-function scoreCars(a, bias, prevBudgetHigh) {
+export function scoreCars(a, bias, prevBudgetHigh, pool = ALL_CARS) {
   const [budgetLow, budgetHigh] = priceTier(a);
   const lovedText = a.lovedCars.map(c => (c.name + " " + c.loved.join(" ")).toLowerCase()).join(" ");
   const lovedProfile = inferLovedProfile(a.lovedCars);
@@ -289,7 +289,24 @@ function scoreCars(a, bias, prevBudgetHigh) {
     || dbs.includes("Must be a convertible") || dbs.includes("Manual transmission");
   const wantsLux = bias === "luxury" || lovedProfile?.luxury >= 1 || vibeTags.includes("elegant");
 
-  return ALL_CARS.map(car => {
+  // Physical shape of the car. These outweigh look, cabin feel, and the featured-car
+  // tie-break, but they are not hard gates — if nothing that fits is left inside
+  // budget / power / seats, the other cars can still lead.
+  const HIGH_SEAT = ["suv", "truck", "minivan"];
+  const LOW_SEAT = ["sedan", "coupe", "convertible", "hatchback"];
+  const HAUL = ["suv", "wagon", "minivan", "truck"];
+  const mustBodies = [];
+  if (dbs.includes("Must be a truck / pickup")) mustBodies.push("truck");
+  if (dbs.includes("Must be an SUV / crossover")) mustBodies.push("suv");
+  if (dbs.includes("Must be a convertible")) mustBodies.push("convertible");
+  const noTall = dbs.includes("No SUVs or trucks — just a car");
+  const explicitLowBody = noTall || (mustBodies.length > 0 && mustBodies.every((b) => !HIGH_SEAT.includes(b)));
+  const wantsHighSeat = driveTags.includes("commanding") && !explicitLowBody;
+  const wantsPlanted = driveTags.includes("connected") && !mustBodies.some((b) => HIGH_SEAT.includes(b));
+  const wantsAwd = dbs.includes("All-wheel / 4-wheel drive");
+  const statedSeats = passArr.some((p) => p.startsWith("Family") || p.startsWith("5+"));
+
+  return pool.map(car => {
     let s = 0;
     const gates = []; // hard must-haves this car misses
 
@@ -340,8 +357,9 @@ function scoreCars(a, bias, prevBudgetHigh) {
     else if (driveTags.includes("connected") && car.drive === "balanced") s += 10;
     else if (driveTags.includes("easy") && (car.drive === "smooth" || car.drive === "balanced")) s += 8;
 
-    // cabin
-    cabinWants.forEach(w => { if (car.cabin.includes(w)) { s += 8; } });
+    // cabin. Visibility is a physical ask (you either can see out or you can't), so it
+    // outweighs a purely cosmetic cabin want.
+    cabinWants.forEach(w => { if (car.cabin.includes(w)) s += w === "visibility" ? 18 : 8; });
     if (cabinWants.includes("simple") && car.techComplexity === "low") s += 6;
     if (cabinWants.includes("tech") && car.techComplexity === "high") s += 6;
 
@@ -357,25 +375,36 @@ function scoreCars(a, bias, prevBudgetHigh) {
     if (techPref === "low") s += (2 - rank[car.techComplexity]) * 8;
     if (techPref === "high") s += (rank[car.techComplexity] - 2) * 6;
 
-    // seats
-    if (car.seats >= seatsNeed) s += 10;
+    // seats. A stated headcount (a family, or 5+) is structural — a two-seat toy that
+    // matches the vibe can't jump the line ahead of a car that actually fits the people.
+    if (statedSeats) {
+      if (car.seats >= seatsNeed) s += 36;
+      else s -= (seatsNeed - car.seats >= 2) ? 70 : 46;
+    } else if (car.seats >= seatsNeed) s += 10;
     else s -= 25;
 
-    // space/body
-    if (wantsSpace && (car.body === "suv" || car.body === "wagon" || car.body === "minivan")) s += 12;
-    if (!wantsSpace && useHas("Weekend") && (car.body === "coupe" || car.body === "convertible")) s += 8;
+    // Cargo and seating height. Trucks haul; crossovers, SUVs and minivans sit up high.
+    if (wantsSpace) {
+      if (HAUL.includes(car.body)) s += 52;
+      else s -= 30;
+    } else if (!wantsHighSeat && useHas("Weekend") && (car.body === "coupe" || car.body === "convertible")) s += 8;
+    if (wantsHighSeat) {
+      if (HIGH_SEAT.includes(car.body)) s += 58;
+      else s -= 36;
+    }
+    if (wantsPlanted) {
+      if (LOW_SEAT.includes(car.body)) s += 42;
+      else if (HIGH_SEAT.includes(car.body)) s -= 30;
+    }
 
-    // dealbreakers (optional). Body requirements are hard gates; manual/AWD are strong nudges.
-    const db = a.dealbreakers || [];
-    if (db.length) {
-      const mustBodies = [];
-      if (db.includes("Must be a truck / pickup")) mustBodies.push("truck");
-      if (db.includes("Must be an SUV / crossover")) mustBodies.push("suv");
-      if (db.includes("Must be a convertible")) mustBodies.push("convertible");
+    // dealbreakers (optional). Body requirements are hard gates. A manual is a strong
+    // boost because almost nothing still offers one. AWD is physical: it outweighs
+    // look, ride feel, and the featured-car bonus, without hiding every other car.
+    if (dbs.length) {
       if ((mustBodies.length && !mustBodies.includes(car.body)) ||
-        (db.includes("No SUVs or trucks — just a car") && (car.body === "suv" || car.body === "truck"))) { s -= 200; gates.push("body style"); }
-      if (db.includes("Manual transmission") && carHasManual(car)) s += 40;
-      if (db.includes("All-wheel / 4-wheel drive")) s += carHasAWD(car) ? 22 : -22;
+        (noTall && (car.body === "suv" || car.body === "truck"))) { s -= 200; gates.push("body style"); }
+      if (dbs.includes("Manual transmission") && carHasManual(car)) s += 40;
+      if (wantsAwd) s += carHasAWD(car) ? 50 : -36;
     }
 
     // ownership length favors reliability
@@ -386,8 +415,9 @@ function scoreCars(a, bias, prevBudgetHigh) {
     if (prefersNew && car.avail === "used") s -= 18;
     if (prefersNew && car.avail === "new") s += 6;
 
-    // ─── LOVED-CAR DNA (the most important signal) ───
-    // We listen hard to what someone already loved and steer toward that character.
+    // ─── LOVED-CAR DNA ───
+    // A strong taste signal (brand, luxury, how a car drives). It steers the list, but it
+    // does not override a stated physical need: seating height, cargo, seats, or drivetrain.
     if (lovedProfile) {
       // Same brand as something they loved — a meaningful nudge
       const brand = car.name.split(/[\s/]+/)[0].toLowerCase();
@@ -465,9 +495,9 @@ function scoreCars(a, bias, prevBudgetHigh) {
 }
 
 // ─── CAR PHOTOS ───
-// Real photos need a licensed imagin.studio customer key (the shared demo key watermarks every
-// image and often shows the wrong generation). Paste one here to turn photos on; until then each
-// card shows a clean illustration of the car's body style.
+// A licensed imagin.studio key (no shared demo key — those watermark every image) still wins
+// when one is pasted here. Otherwise the card uses the free dealer photo returned with the
+// live auto.dev price lookup, and falls back to a line drawing of the body style.
 const IMAGIN_KEY = "";
 // "BMW 3 Series (330i/M340i)" → ["BMW", "3 Series"], with the few names where the make isn't the first word.
 function makeModel(rawName) {
@@ -498,8 +528,20 @@ const SHAPES = {
   minivan: "M8 34h6c0-7 3-11 9-12l16-12c4-2 8-3 12-3h40c5 0 8 3 9 7l3 11c3 1 5 3 5 6v3h-6",
   truck: "M8 34h6c0-7 3-11 9-12l10-11c2-2 5-3 9-3h14v15h50c3 0 5 2 5 5v6h-6",
 };
-function CarPhoto({ name, body, year, mm }) {
-  const [failed, setFailed] = useState(false);
+function httpsPhoto(url) {
+  return typeof url === "string" && /^https:\/\//i.test(url.trim()) ? url.trim() : "";
+}
+function CarPhoto({ name, body, year, mm, imageUrl, imageUrls }) {
+  // A configured imagin key takes precedence. Otherwise walk the dealer photo, then
+  // one or two fallbacks from other listings, then the line drawing.
+  const photos = IMAGIN_KEY
+    ? [carPhotoUrl(name, year, mm)]
+    : [imageUrl, ...(imageUrls || [])].map(httpsPhoto).filter((u, i, all) => u && all.indexOf(u) === i);
+  const photoKey = photos.join("|");
+  const [slot, setSlot] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { setSlot(0); setLoaded(false); }, [photoKey]);
+  const src = photos[slot] || "";
   const frame = {
     position: "relative", width: "100%", aspectRatio: "16 / 9", borderRadius: 12,
     overflow: "hidden", marginBottom: 16,
@@ -507,27 +549,35 @@ function CarPhoto({ name, body, year, mm }) {
     border: "1px solid rgba(255,255,255,0.06)",
     display: "flex", alignItems: "center", justifyContent: "center",
   };
-  if (!IMAGIN_KEY || failed) {
-    return (
-      <div style={frame} role="img" aria-label={(body || "car") + " illustration"}>
-        <svg viewBox="0 0 120 46" width="58%" style={{ opacity: 0.6 }} fill="none" aria-hidden="true"
-          stroke="#cfaa5a" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round">
-          <path d={SHAPES[body] || SHAPES.sedan} />
-          <path d="M14 34h80" opacity="0.35" />
-          <circle cx="30" cy="34" r="6.5" fill="#1b1915" /><circle cx="90" cy="34" r="6.5" fill="#1b1915" />
-        </svg>
-        <span style={{ position: "absolute", bottom: 8, fontSize: 12, letterSpacing: 2,
-          textTransform: "uppercase", color: "rgba(237,232,220,0.62)" }}>
-          {body || "vehicle"}
-        </span>
-      </div>
-    );
-  }
+  const drawing = (
+    <>
+      <svg viewBox="0 0 120 46" width="58%" style={{ opacity: 0.6 }} fill="none" aria-hidden="true"
+        stroke="#cfaa5a" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round">
+        <path d={SHAPES[body] || SHAPES.sedan} />
+        <path d="M14 34h80" opacity="0.35" />
+        <circle cx="30" cy="34" r="6.5" fill="#1b1915" /><circle cx="90" cy="34" r="6.5" fill="#1b1915" />
+      </svg>
+      <span style={{ position: "absolute", bottom: 8, fontSize: 12, letterSpacing: 2,
+        textTransform: "uppercase", color: "rgba(237,232,220,0.62)" }}>
+        {body || "vehicle"}
+      </span>
+    </>
+  );
   return (
-    <div style={frame}>
-      <img src={carPhotoUrl(name, year, mm)} alt={name} onError={() => setFailed(true)}
-        loading="lazy" decoding="async"
-        style={{ width: "100%", height: "100%", objectFit: "contain", padding: "6px 10px" }} />
+    <div style={frame} {...(!src || !loaded ? { role: "img", "aria-label": (body || "car") + " illustration" } : {})}>
+      {(!src || !loaded) && drawing}
+      {src && (
+        <img key={src} src={src} alt={loaded ? name : ""} aria-hidden={loaded ? undefined : true}
+          loading="lazy" decoding="async"
+          onLoad={() => setLoaded(true)}
+          onError={() => { setLoaded(false); setSlot((n) => n + 1); }}
+          style={{
+            position: "absolute", inset: 0, width: "100%", height: "100%",
+            objectFit: IMAGIN_KEY ? "contain" : "cover",
+            padding: IMAGIN_KEY ? "6px 10px" : 0,
+            opacity: loaded ? 1 : 0, transition: "opacity 0.45s ease",
+          }} />
+      )}
     </div>
   );
 }
@@ -571,40 +621,77 @@ function budgetFit(car, [lo, hi]) {
     years: yearsLabel(fit), newest: fit.at(-1) === ys.at(-1), span: fit[0] + "-" + fit.at(-1) };
 }
 
-// Live asking prices from /api/car-data (auto.dev listings) for the same years we estimate.
+// Live asking prices and a dealer photo from /api/car-data (one auto.dev lookup).
 // Shown beside our estimate as a market check; it never replaces the estimate or the budget logic.
+// Results are cached for the session so opening Zero In, or expanding a card, doesn't call again.
+const liveCache = new Map();
+const liveInflight = new Map();
+function liveQuery(car) {
+  if (!car || !car._key) return "";
+  // Wider-catalog variants (e.g. a performance version) skip the lookup: model-wide listings would mislead.
+  const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
+  if (!make || !model) return "";
+  const q = new URLSearchParams({ make, model });
+  if (car.liveYears) q.set("year", car.liveYears);
+  return q.toString();
+}
+function loadLive(query) {
+  if (liveCache.has(query)) return Promise.resolve(liveCache.get(query));
+  if (liveInflight.has(query)) return liveInflight.get(query);
+  const pending = fetch(`/api/car-data?${query}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const useful = d && (d.imageUrl || (typeof d.priceLow === "number" && typeof d.priceHigh === "number"));
+      const value = useful ? d : null;
+      liveCache.set(query, value);
+      return value;
+    })
+    .catch(() => null)
+    .finally(() => liveInflight.delete(query));
+  liveInflight.set(query, pending);
+  return pending;
+}
 function useLivePrice(car) {
-  const [live, setLive] = useState(null);
+  const query = liveQuery(car);
+  const [live, setLive] = useState(() => (query && liveCache.has(query) ? liveCache.get(query) : null));
   useEffect(() => {
-    if (!car || !car._key) return;
+    if (!query) return;
     let alive = true;
-    // Wider-catalog variants (e.g. a performance version) skip the lookup: model-wide listings would mislead.
-    const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
-    if (!make || !model) return;
-    const q = new URLSearchParams({ make, model });
-    if (car.liveYears) q.set("year", car.liveYears);
-    fetch(`/api/car-data?${q.toString()}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (alive && d && typeof d.priceLow === "number" && typeof d.priceHigh === "number") setLive(d);
-      })
-      .catch(() => {}); // keep the stored fallback
+    if (liveCache.has(query)) { setLive(liveCache.get(query)); return; }
+    loadLive(query).then((d) => { if (alive) setLive(d); });
     return () => { alive = false; };
-  }, [car && car._key, car && car.liveYears]);
+  }, [query]);
   return live;
 }
 
-function MoreRow({ car, finance }) {
+function MoreMatch({ car, finance, onZeroIn }) {
+  const [open, setOpen] = useState(false);
+  const panelId = "more-" + String(car._key).replace(/[^a-z0-9]+/gi, "-").toLowerCase();
   const { priceLowNum: low, priceHighNum: high } = car;
   const price = "est. " + (finance ? monthlyLabel(low, high) : totalLabel(low, high));
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between",
-      gap: 12, background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)",
-      borderRadius: 12, padding: "13px 16px", marginBottom: 9 }}>
-      <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 20, color: "#ede8dc", lineHeight: 1.1 }}>{car.name}
-        {car.fitYears && <span style={{ display: "block", fontSize: 12.5, color: C.faint, marginTop: 3 }}>{car.fitYears}</span>}</span>
-      <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 600,
-        color: car.newOrUsed === "used" ? "#82ad6a" : "#cfaa5a" }}>{car.newOrUsed} · {price}</span>
+    <div style={{ marginBottom: open ? 16 : 9 }}>
+      <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)} style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, width: "100%",
+        textAlign: "left", cursor: "pointer", color: "inherit",
+        background: open ? "rgba(207,170,90,0.08)" : "rgba(255,255,255,0.02)",
+        border: open ? "1px solid rgba(207,170,90,0.35)" : "1px solid rgba(255,255,255,0.06)",
+        borderRadius: 12, padding: "13px 16px",
+      }}>
+        <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 20, color: "#ede8dc", lineHeight: 1.1 }}>{car.name}
+          {car.fitYears && <span style={{ display: "block", fontFamily: "'DM Sans', sans-serif", fontSize: 12.5, color: C.faint, marginTop: 3 }}>{car.fitYears}</span>}</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: car.newOrUsed === "used" ? "#82ad6a" : "#cfaa5a" }}>{car.newOrUsed} · {price}</span>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform 0.2s ease" }}>
+            <path d="M4.5 7l4.5 4.5L13.5 7" fill="none" stroke="#cfaa5a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      </button>
+      {open && (
+        <div id={panelId} style={{ marginTop: 8 }}>
+          <CarCard car={car} finance={finance} onZeroIn={onZeroIn} />
+        </div>
+      )}
     </div>
   );
 }
@@ -655,6 +742,7 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   const soldNew = car.avail !== "used";
   useEffect(() => { window.scrollTo(0, 0); }, [cur]);
   const cash = answers?.paymentMethod === "cash";
+  const live = useLivePrice(car);
 
   const K = C;
   // Mileage doesn't apply to a new car, so that step is skipped.
@@ -704,7 +792,8 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   const wrap = (children) => (
     <div style={{ minHeight: "100vh", background: K.bg, color: K.text, padding: "28px 20px 60px", maxWidth: 560, margin: "0 auto" }}>
       <button onClick={onBack} style={{ background: "none", border: "none", color: "rgba(207,170,90,0.75)", cursor: "pointer", fontSize: 13.5, fontWeight: 600, padding: "10px 0", marginBottom: 4 }}>‹ Back to matches</button>
-      <div style={{ letterSpacing: 2, fontSize: 12, fontWeight: 700, color: K.gold, marginBottom: 18 }}>ZERO IN · {name.toUpperCase()}</div>
+      <div style={{ letterSpacing: 2, fontSize: 12, fontWeight: 700, color: K.gold, marginBottom: 14 }}>ZERO IN · {name.toUpperCase()}</div>
+      <CarPhoto name={car._key} body={car.body} year={car.year} mm={car.mm} imageUrl={live?.imageUrl} imageUrls={live?.imageUrls} />
       {children}
     </div>
   );
@@ -848,7 +937,7 @@ function CarCard({ car, rank, finance, onZeroIn }) {
       borderRadius: 18, padding: 22, marginBottom: 16,
       animation: `fadeUp 0.5s ease ${(rank || 0) * 0.12}s both`,
     }}>
-      <CarPhoto name={car._key} body={car.body} year={car.year} mm={car.mm} />
+      <CarPhoto name={car._key} body={car.body} year={car.year} mm={car.mm} imageUrl={live?.imageUrl} imageUrls={live?.imageUrls} />
       {ranked && (
         <div style={{ fontSize: 12, fontWeight: 700, color: highlight ? C.gold : C.faint,
           letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: 6 }}>
@@ -870,7 +959,7 @@ function CarCard({ car, rank, finance, onZeroIn }) {
           {finance ? totalLabel(low, high) + " total · " : ""}our estimate{car.fitYears ? " for " + car.fitYears : ""}
         </span>
       </div>
-      {live && (
+      {live && typeof live.priceLow === "number" && typeof live.priceHigh === "number" && (
         <div style={{ fontSize: 13, color: C.faint, marginBottom: 4 }}>
           Listings right now: {totalLabel(live.priceLow, live.priceHigh)} (asking prices via auto.dev{car.fitYears ? ", " + car.fitYears : ""})
           {live.priceLow > high * 1.15 ? ". Sellers are asking more than our estimate, so be ready to negotiate or look at an older year." : live.priceHigh < low ? ". Listings are running below our estimate, which is good news for you." : ""}
@@ -1186,9 +1275,9 @@ function CarMatchmaker({ onHome, onNavigate }) {
   function buildPhilosophy(a, picks) {
     const bits = [];
     const dArr = Array.isArray(a.driveStyle) ? a.driveStyle : a.driveStyle ? [a.driveStyle] : [];
+    if (dArr.some(d => d.startsWith("Commanding"))) bits.push("your taste for a commanding, high seating position");
     if (dArr.some(d => d.startsWith("Connected"))) bits.push("your love of a connected, alive driving feel");
     else if (dArr.some(d => d.startsWith("Smooth"))) bits.push("your preference for a smooth, serene ride");
-    else if (dArr.some(d => d.startsWith("Commanding"))) bits.push("your taste for a commanding, high seating position");
     else if (dArr.some(d => d.startsWith("Spirited"))) bits.push("your want for something spirited yet composed");
     else if (dArr.some(d => d.startsWith("Easy"))) bits.push("your want for something easy and effortless");
 
@@ -1219,11 +1308,15 @@ function CarMatchmaker({ onHome, onNavigate }) {
     if (db.includes("Must be an SUV / crossover") && car.body === "suv") parts.push("The SUV shape you asked for");
     if (db.includes("Manual transmission") && carHasManual(car)) parts.push("You can still get it with a proper manual");
     if (db.includes("All-wheel / 4-wheel drive") && carHasAWD(car)) parts.push("Offered with all- or four-wheel drive");
+    if (has(a.driveStyle, "Commanding") && ["suv", "truck", "minivan"].includes(car.body)) parts.push("Sits up high, with the view you wanted");
+    if ((a.cargoNeeds?.startsWith("Serious") || (Array.isArray(a.primaryUse) ? a.primaryUse : []).some((u) => u.startsWith("I work out of"))) && ["suv", "wagon", "minivan", "truck"].includes(car.body))
+      parts.push("Room for the cargo you described");
     const vibeMap = { Sculpted: "sculpted", Clean: "minimal", Bold: "aggressive", Retro: "retro", Rugged: "rugged", Elegant: "elegant" };
     if ((a.vibe || []).some((v) => Object.keys(vibeMap).some((k) => v.startsWith(k) && car.aesthetic.includes(vibeMap[k])))) parts.push("Its look matches the style you picked");
     const feel = { Connected: ["connected", "Feels connected and alive, the way you like"], Smooth: ["smooth", "Rides smooth and calm, the way you like"],
       Commanding: ["commanding", "Sits up high with the planted, commanding feel you like"], Spirited: ["balanced", "Spirited but composed, your sweet spot"] };
-    const f = Object.entries(feel).find(([k, [d]]) => has(a.driveStyle, k) && car.drive === d);
+    const f = Object.entries(feel).find(([k, [d]]) => has(a.driveStyle, k) && car.drive === d
+      && !(k === "Commanding" && ["suv", "truck", "minivan"].includes(car.body)));
     if (f) parts.push(f[1][1]);
     else if (has(a.driveStyle, "Easy") && (car.drive === "smooth" || car.drive === "balanced")) parts.push("Easy and relaxed to drive");
     if (has(a.hiddenFactors, "Reliability") && car.reliability === "high") parts.push(car.gen ? "From a brand with a strong reliability record" : "Known for strong reliability, which you flagged");
@@ -1843,7 +1936,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
             <div style={{ marginTop: 30 }}>
               <div style={{ fontSize: 12, letterSpacing: 2, fontWeight: 700, color: "rgba(237,232,220,0.62)", marginBottom: 12 }}>A FEW MORE THAT FIT</div>
               {results.more.map((car) => (
-                <MoreRow key={car._key} car={car} finance={finance} />
+                <MoreMatch key={car._key} car={car} finance={finance} onZeroIn={openZeroIn} />
               ))}
             </div>
           )}
