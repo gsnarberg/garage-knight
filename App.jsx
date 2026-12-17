@@ -91,9 +91,90 @@ function loadCatalog() {
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // Keep only the best-scoring version of each model, so results aren't three flavors of one car.
-function bestPerFamily(list) {
+export function bestPerFamily(list) {
   const seen = new Set();
   return list.filter((c) => { const f = c.fam || c.name; return !seen.has(f) && seen.add(f); });
+}
+
+// Longest aliases first so "Mercedes-Benz" wins over "Mercedes" and "Land Rover" over "Land".
+const MAKE_ALIASES = [
+  ["mercedes-benz", "mercedes-benz"], ["land rover", "land rover"], ["alfa romeo", "alfa romeo"],
+  ["aston martin", "aston martin"], ["rolls-royce", "rolls-royce"], ["rolls royce", "rolls-royce"],
+  ["chevrolet", "chevrolet"], ["volkswagen", "volkswagen"], ["mercedes", "mercedes-benz"],
+  ["chevy", "chevrolet"], ["vw", "volkswagen"],
+  ["toyota", "toyota"], ["honda", "honda"], ["mazda", "mazda"], ["subaru", "subaru"], ["nissan", "nissan"],
+  ["hyundai", "hyundai"], ["kia", "kia"], ["ford", "ford"], ["jeep", "jeep"], ["bmw", "bmw"], ["audi", "audi"],
+  ["lexus", "lexus"], ["porsche", "porsche"], ["genesis", "genesis"], ["volvo", "volvo"], ["acura", "acura"],
+  ["tesla", "tesla"], ["rivian", "rivian"], ["lucid", "lucid"], ["polestar", "polestar"], ["cadillac", "cadillac"],
+  ["lincoln", "lincoln"], ["buick", "buick"], ["gmc", "gmc"], ["ram", "ram"], ["dodge", "dodge"],
+  ["chrysler", "chrysler"], ["infiniti", "infiniti"], ["jaguar", "jaguar"], ["mini", "mini"],
+  ["mitsubishi", "mitsubishi"], ["maserati", "maserati"], ["bentley", "bentley"], ["ferrari", "ferrari"],
+];
+function makeKey(raw) {
+  const n = String(raw || "").toLowerCase().trim();
+  const hit = MAKE_ALIASES.find(([label]) => label === n);
+  return hit ? hit[1] : n;
+}
+export function carMake(car) {
+  if (car.mm && car.mm[0]) return makeKey(car.mm[0]);
+  const name = String(car.name || "");
+  const lower = name.toLowerCase();
+  const hit = MAKE_ALIASES.find(([label]) => lower === label || lower.startsWith(label + " "));
+  return hit ? hit[1] : makeKey(name.split(/[\s/]+/)[0]);
+}
+function displayMake(car) {
+  if (car.mm && car.mm[0]) return car.mm[0];
+  const name = String(car.name || "");
+  const hit = MAKE_ALIASES.find(([label]) => name.toLowerCase().startsWith(label + " ") || name.toLowerCase() === label);
+  if (!hit) return name.split(/[\s/]+/)[0];
+  return name.slice(0, hit[0].length).replace(/\b\w/g, (c) => c.toUpperCase()).replace("Vw", "VW").replace("Bmw", "BMW").replace("Gmc", "GMC");
+}
+// A loved car that names exactly one make is an explicit brand request. Anything else
+// (no brand, or several) should not fill the top 3 with one badge.
+export function explicitMake(answers) {
+  const text = (answers?.lovedCars || []).map((c) => c.name || "").join(" | ");
+  if (!text.trim()) return null;
+  const found = new Set();
+  for (const [label, key] of MAKE_ALIASES) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(?:^|[^a-z])${escaped}(?:[^a-z]|$)`, "i").test(text)) found.add(key);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+function brandNote(answers, car) {
+  const make = displayMake(car);
+  const cares = (answers.hiddenFactors || []).some((f) => f.startsWith("Reliability") || f.startsWith("Maintenance"));
+  if (cares) return `${make} leads because you wanted something that holds up, and it was the closest match. The other two are different brands, so you can compare.`;
+  return `${make} was the closest fit for what you described. The other two are different brands worth comparing, rather than three of the same badge.`;
+}
+// Top 3 from three makes whenever the eligible list has three makes, unless they
+// named one brand. The leading car stays #1; skipped siblings can still show in "a few more".
+export function selectTopThree(pool, answers) {
+  const raw = pool.slice(0, 3);
+  const locked = explicitMake(answers);
+  let top = raw;
+  // Distinct makes first. Repeat a make only to fill a slot when fewer than three
+  // makes survive the hard constraints, or when they named one brand.
+  if (!locked && pool.length) {
+    top = [];
+    const used = new Set();
+    for (const car of pool) {
+      const make = carMake(car);
+      if (used.has(make)) continue;
+      top.push(car);
+      used.add(make);
+      if (top.length === 3) break;
+    }
+    for (const car of pool) {
+      if (top.length >= 3) break;
+      if (!top.includes(car)) top.push(car);
+    }
+  }
+  const shown = top.slice(0, 3);
+  const lead = raw[0] ? carMake(raw[0]) : null;
+  const threeMakes = new Set(shown.map(carMake)).size >= 3;
+  const swept = threeMakes && lead && raw.filter((c) => carMake(c) === lead).length >= 2;
+  return { top: shown, note: swept ? brandNote(answers, raw[0]) : null };
 }
 
 // Cars that also offer a hybrid variant (detected by name prefix; EVs set power explicitly)
@@ -241,7 +322,6 @@ export function scoreCars(a, bias, prevBudgetHigh, pool = ALL_CARS) {
     if (c.startsWith("Big windows")) cabinWants.push("visibility");
     if (c.startsWith("Simple")) cabinWants.push("simple");
     if (c.startsWith("Tech-forward")) cabinWants.push("tech");
-    if (c.startsWith("A special smell")) cabinWants.push("smell");
   });
 
   // hidden factors
@@ -461,7 +541,6 @@ export function scoreCars(a, bias, prevBudgetHigh, pool = ALL_CARS) {
     } else if (bias === "luxury") {
       if (car.luxury) s += 26;
       if (car.cabin.includes("premium")) s += 8;
-      if (car.cabin.includes("smell")) s += 6;
     } else if (bias === "practical") {
       s += (rank[car.reliability] - 2) * 14;
       s += (rank[car.efficiency] - 2) * 8;
@@ -470,7 +549,7 @@ export function scoreCars(a, bias, prevBudgetHigh, pool = ALL_CARS) {
     }
 
     // Everyday-practicality prior: unless their answers point to a fun or open-top car, a two-seater
-    // or convertible shouldn't headline a generic search, and proven reliability breaks close calls.
+    // or convertible shouldn't headline a generic search.
     if (!wantsFun) {
       if (car.seats <= 2) s -= 14;
       if (car.body === "convertible") s -= 10;
@@ -478,10 +557,13 @@ export function scoreCars(a, bias, prevBudgetHigh, pool = ALL_CARS) {
     // An older luxury car squeezed into a modest budget costs more to keep running; only lead
     // with one when they've signaled they want luxury.
     if (car.luxury && !wantsLux) s -= 4;
-    s += (rank[car.reliability] - 2) * 3;
-    // Long production runs mean mainstream, well-supported cars (easy to find, service and resell),
-    // not short-lived compliance or niche models.
-    s += Math.min(car.run ??= yearList(car.years).length, 10);
+    // Tie-break only. The heavy reliability boost is above, and only when they actually
+    // say reliability or maintenance matters — otherwise a long-running Toyota sweeps
+    // people who never asked for that.
+    s += rank[car.reliability] - 2;
+    // Long runs are a little easier to find and service. Capped so longevity can't
+    // outrank a car that fits the rest of the answers.
+    s += Math.min(3, Math.floor((car.run ??= yearList(car.years).length) / 4));
 
     // Hand-written picks win ties against the wider catalog's estimated entries.
     if (!car.gen) s += 15;
@@ -1156,18 +1238,21 @@ function CarMatchmaker({ onHome, onNavigate }) {
         const ranked = bestPerFamily(scoreCars(answers));
         // Never headline a car that breaks a must-have (budget, power type, body style).
         const fits = ranked.filter(c => !c.gates.length);
-        const top3 = (fits.length ? fits : ranked).slice(0, 3);
+        const pool = fits.length ? fits : ranked;
+        const { top: top3, note: brandNoteText } = selectTopThree(pool, answers);
         if (top3.length === 0) throw new Error("No matches");
 
+        const chosen = new Set(top3.map(c => c.fam || c.name));
         const cars = top3.map(c => buildCarDisplay(c, answers));
-        const more = fits.slice(3, 6).filter(c => c.score > -100).map(c => buildCarDisplay(c, answers));
+        // Skipped same-brand siblings stay available here, just not in the top 3.
+        const more = pool.filter(c => !chosen.has(c.fam || c.name) && c.score > -100).slice(0, 3).map(c => buildCarDisplay(c, answers));
         const philosophy = buildPhilosophy(answers, top3);
         const notice = !fits.length
           ? "Nothing in our garage checks every must-have you picked, so these are the closest — each card notes what it misses. Loosening your budget, power type, or body style will open things up."
           : fits.length < 3
           ? `Only ${fits.length === 1 ? "one car" : "two cars"} in our garage ${fits.length === 1 ? "checks" : "check"} every must-have you picked. Loosening your budget, power type, or body style will show more.`
           : null;
-        setResults({ cars, more, philosophy, notice });
+        setResults({ cars, more, philosophy, notice, brandNote: brandNoteText });
         goTo(RESULTS_IDX);
       } catch (err) {
         console.error("Scoring error:", err);
@@ -1257,10 +1342,9 @@ function CarMatchmaker({ onHome, onNavigate }) {
         ...extraBatches.flatMap(b => b.cars.map(c => c.fam)),
       ]);
 
-      const next = bestPerFamily(scoreCars(mods, bias, prevHigh))
-        .filter(c => !shown.has(c.fam || c.name) && !c.gates.length)
-        .slice(0, 3)
-        .map(c => buildCarDisplay(c, mods));
+      const nextPool = bestPerFamily(scoreCars(mods, bias, prevHigh))
+        .filter(c => !shown.has(c.fam || c.name) && !c.gates.length);
+      const next = selectTopThree(nextPool, mods).top.map(c => buildCarDisplay(c, mods));
 
       if (next.length > 0) {
         setExtraBatches(prev => [...prev, { label, cars: next }]);
@@ -1587,7 +1671,6 @@ function CarMatchmaker({ onHome, onNavigate }) {
               { value: "Big windows & visibility — I want to see everything around me", icon: "🪟" },
               { value: "Simple controls — physical buttons, intuitive layout, not a tablet on wheels", icon: "🎛️" },
               { value: "Tech-forward — big screen, latest features, voice control, I love it", icon: "📱" },
-              { value: "A special smell — new leather, quality materials, it hits different", icon: "👃" },
             ].map((o) => (
               <Pill key={o.value} label={o.value} icon={o.icon}
                 selected={answers.cabinPriorities.includes(o.value)}
@@ -1921,6 +2004,11 @@ function CarMatchmaker({ onHome, onNavigate }) {
             <p style={{ fontSize: 14, color: "rgba(237,232,220,0.62)", lineHeight: 1.6, maxWidth: 420, margin: "0 auto" }}>
               {results.philosophy}
             </p>
+            {results.brandNote && (
+              <p style={{ fontSize: 14, color: "rgba(237,232,220,0.78)", lineHeight: 1.55, maxWidth: 420, margin: "14px auto 0" }}>
+                {results.brandNote}
+              </p>
+            )}
           </div>
 
           {results.notice && (
@@ -2083,22 +2171,27 @@ function Home({ go }) {
         <span style={{ fontSize: 24, color: C.gold, lineHeight: 1 }}>♞</span>
         <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 25, color: C.text, letterSpacing: 0.3 }}>Garage Knight</span>
       </div>
-      <div style={{ letterSpacing: 2.5, fontSize: 12, fontWeight: 700, color: C.gold, marginBottom: 14 }}>ON YOUR SIDE — NOT THE DEALER'S</div>
-      <h1 style={{ fontFamily: "'Instrument Serif', serif", fontSize: 48, lineHeight: 1.0, margin: "0 0 14px" }}>Your car champion,<br />for life.</h1>
-      <p style={{ color: C.dim, fontSize: 15.5, lineHeight: 1.55, margin: "0 0 34px" }}>
-        Find the right car, dodge the dealership traps, and keep it running — with someone in your corner the whole way.
+      <div style={{ letterSpacing: 2.2, fontSize: 12, fontWeight: 700, color: C.gold, marginBottom: 12 }}>THE ANTI-DEALERSHIP</div>
+      <h1 style={{ fontFamily: "'Instrument Serif', serif", fontSize: "clamp(36px, 10vw, 48px)", lineHeight: 1.05, margin: "0 0 14px", maxWidth: 440 }}>
+        We'll make sure you never get ripped off.
+      </h1>
+      <p style={{ color: C.dim, fontSize: 16, lineHeight: 1.55, margin: "0 0 8px", maxWidth: 440 }}>
+        We're in your corner when you buy, finance, or fix a car — so nobody takes advantage of you.
+      </p>
+      <p style={{ color: C.faint, fontSize: 13.5, lineHeight: 1.5, margin: "0 0 30px" }}>
+        No dealer pays us. No ads. Just a straight answer before you sign or pay.
       </p>
 
       <PathwayCard eyebrow="FIND YOUR CAR · ABOUT 3 MIN" title="What should I actually buy?"
-        body="Answer a few feel-based questions and get honest matches — new or used — with the catches spelled out."
+        body="A few plain questions, then honest matches — new or used — with the catches spelled out, not a sales pitch."
         onClick={() => go("matchmaker")} />
 
       <PathwayCard eyebrow="AT THE DEALERSHIP" title="Is this offer a rip-off?"
-        body="Paste the dealer's numbers before you sign. We flag the traps and show what you're really paying."
+        body="Paste their numbers before you sign. We show the traps and what you're really paying."
         onClick={() => go("decoder")} />
 
       <PathwayCard eyebrow="IN THE GARAGE" title="Is this repair worth it?"
-        body="Got a repair quote? See whether it's worth doing — and how to avoid overpaying at the shop."
+        body="Bring the quote. We'll tell you if it's fair, and how not to overpay at the shop."
         onClick={() => go("repair")} />
 
       <div style={{ marginTop: 28, marginBottom: 12, fontSize: 12, letterSpacing: 2, fontWeight: 700, color: C.faint }}>COMING SOON</div>
@@ -2108,7 +2201,7 @@ function Home({ go }) {
       </div>
 
       <div style={{ marginTop: 34, fontSize: 12, color: C.faint, textAlign: "center", lineHeight: 1.5 }}>
-        No dealers pay us. No ads. Every number tells you where it came from.
+        Every number tells you where it came from.
       </div>
     </div>
   );
