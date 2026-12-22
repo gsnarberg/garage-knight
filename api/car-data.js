@@ -1,18 +1,19 @@
 // api/car-data.js — Garage Knight's price service.
 //
 // This is the ONLY file that talks to Auto.dev. The app calls /api/car-data and
-// gets back a simple { priceLow, priceHigh, imageUrl } in our own shape. If we ever
-// switch data providers, we change ONLY this file — the app never knows the difference.
+// gets back typical asking prices, a photo, or a short list of for-sale cars.
+// The API key stays in AUTODEV_API_KEY and is never sent to the browser.
 //
-// Requires a Vercel environment variable named AUTODEV_API_KEY.
-// Photos come from the same listings requests as the prices — no extra upstream calls.
+// Price lookups still use the same three listing requests as before. Mileage is
+// read from those same rows. "Help me find one" is a separate request, made only
+// when the shopper asks for it.
 
-const HARD_MIN = 2000;    // absolute sanity floor
-const HARD_MAX = 400000;  // absolute sanity ceiling
-const MIN_SAMPLE = 4;     // fewer real listings than this per end => don't trust it
+const HARD_MIN = 2000;
+const HARD_MAX = 400000;
+const MIN_SAMPLE = 4;       // a mileage group needs this many listings before we average it
+const MILE_CAP = 250000;
+const FIND_LIMIT = 12;
 
-// auto.dev returns a string URL, and with ?select= the key is flat ("retailListing.primaryImage").
-// Accept only a real https image URL so a bad row can never inject a script or a watermarked demo.
 function cleanImageUrl(raw) {
   const found = [];
   const walk = (v) => {
@@ -35,43 +36,136 @@ function cleanImageUrl(raw) {
   return null;
 }
 
+function cleanPageUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const url = raw.trim();
+  if (!/^https:\/\//i.test(url)) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function field(row, flat, nest) {
+  if (row && row[flat] != null) return row[flat];
+  return nest ? nest : undefined;
+}
+
 function rowImage(row) {
   return cleanImageUrl(row?.["retailListing.primaryImage"]) || cleanImageUrl(row?.retailListing?.primaryImage);
 }
 
-async function fetchListings(key, make, model, year, lo, hi, sort) {
+function num(row, flat, nested) {
+  const v = field(row, flat, nested);
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function text(row, flat, nested) {
+  const v = field(row, flat, nested);
+  return typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : null;
+}
+
+function readRow(row) {
+  const price = num(row, "retailListing.price", row?.retailListing?.price);
+  const miles = num(row, "retailListing.miles", row?.retailListing?.miles);
+  const year = num(row, "vehicle.year", row?.vehicle?.year);
+  const used = field(row, "retailListing.used", row?.retailListing?.used);
+  const vin = text(row, "vehicle.vin", row?.vehicle?.vin) || text(row, "vin", row?.vin);
+  return {
+    price,
+    miles,
+    year,
+    used: typeof used === "boolean" ? used : null,
+    vin,
+    image: rowImage(row),
+    dealer: text(row, "retailListing.dealer", row?.retailListing?.dealer),
+    city: text(row, "retailListing.city", row?.retailListing?.city),
+    state: text(row, "retailListing.state", row?.retailListing?.state),
+    vdp: cleanPageUrl(field(row, "retailListing.vdp", row?.retailListing?.vdp)),
+  };
+}
+
+async function fetchListings(key, params) {
+  const upstream = await fetch(`https://api.auto.dev/listings?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  if (!upstream.ok) throw new Error("upstream " + upstream.status);
+  const json = await upstream.json();
+  const rows = Array.isArray(json?.data) ? json.data : [];
+  return rows.map(readRow);
+}
+
+function priceParams(make, model, year, lo, hi, sort, condition) {
   const p = new URLSearchParams();
   p.set("vehicle.make", make);
   p.set("vehicle.model", model);
   if (year) p.set("vehicle.year", year);
   p.set("retailListing.price", `${Math.round(lo)}-${Math.round(hi)}`);
-  p.set("select", "retailListing.price,retailListing.primaryImage");
+  if (condition === "used") p.set("retailListing.used", "true");
+  if (condition === "new") p.set("retailListing.used", "false");
+  p.set("select", "vehicle.vin,vehicle.year,retailListing.price,retailListing.miles,retailListing.used,retailListing.primaryImage");
   if (sort) p.set("sort", sort);
   p.set("limit", "20");
-
-  const upstream = await fetch(`https://api.auto.dev/listings?${p.toString()}`, {
-    headers: { Authorization: `Bearer ${key}` },
-  });
-  if (!upstream.ok) throw new Error("upstream " + upstream.status);
-
-  const json = await upstream.json();
-  const rows = Array.isArray(json?.data) ? json.data : [];
-  return rows
-    .map((row) => {
-      const price = typeof row["retailListing.price"] === "number"
-        ? row["retailListing.price"]
-        : row?.retailListing?.price;
-      return { price, image: rowImage(row) };
-    })
-    .filter((v) => typeof v.price === "number" && v.price >= lo && v.price <= hi)
-    .sort((a, b) => a.price - b.price);
+  return p;
 }
 
 const median = (arr) => arr[Math.floor(arr.length / 2)];
-const pricesOf = (rows) => rows.map((r) => r.price);
+const average = (nums) => Math.round(nums.reduce((s, n) => s + n, 0) / nums.length);
 
-// Photos closest to the car's own price, so a cheap salvage or parts listing doesn't win.
-// Up to two extra URLs from other listings, in case one dealer photo 404s.
+function dedupe(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const row of rows) {
+    const key = row.vin || [row.price, row.miles, row.year, row.dealer].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out;
+}
+
+function inBand(rows, lo, hi, condition) {
+  return rows.filter((r) => {
+    if (typeof r.price !== "number" || r.price < lo || r.price > hi) return false;
+    if (condition === "used" && r.used === false) return false;
+    if (condition === "new" && r.used === true) return false;
+    return true;
+  });
+}
+
+// Two used-car groups, split at the median mileage of the listings we actually saw,
+// rounded to the nearest 5,000 miles. A group is reported only when it has enough
+// real asking prices. We never fill a gap with a guess.
+function mileageSplit(rows) {
+  const withMiles = rows.filter((r) => typeof r.miles === "number" && r.miles >= 0 && r.miles <= MILE_CAP);
+  if (withMiles.length < MIN_SAMPLE) {
+    return { mileageCutoff: null, lowerMileage: null, higherMileage: null,
+      mileageNote: "Too few of these listings include mileage, so we can't split lower-mileage and higher-mileage prices." };
+  }
+  const miles = withMiles.map((r) => r.miles).sort((a, b) => a - b);
+  const cutoff = Math.max(5000, Math.round(median(miles) / 5000) * 5000);
+  const lower = withMiles.filter((r) => r.miles < cutoff);
+  const higher = withMiles.filter((r) => r.miles >= cutoff);
+  const group = (list, side) => {
+    if (list.length >= MIN_SAMPLE) return { average: average(list.map((r) => r.price)), count: list.length };
+    return null;
+  };
+  const lowerMileage = group(lower);
+  const higherMileage = group(higher);
+  let mileageNote = null;
+  if (!lowerMileage && !higherMileage) {
+    mileageNote = "Neither mileage group had enough listings for an average.";
+  } else if (!lowerMileage) {
+    mileageNote = `Only ${lower.length} listing${lower.length === 1 ? "" : "s"} under ${cutoff.toLocaleString("en-US")} miles, so there isn't a lower-mileage average.`;
+  } else if (!higherMileage) {
+    mileageNote = `Only ${higher.length} listing${higher.length === 1 ? "" : "s"} at or above ${cutoff.toLocaleString("en-US")} miles, so there isn't a higher-mileage average.`;
+  }
+  return { mileageCutoff: cutoff, lowerMileage, higherMileage, mileageNote };
+}
+
 function pickImages(listings, mid, limit = 3) {
   if (!listings.length || typeof mid !== "number") return [];
   const ranked = listings
@@ -92,8 +186,6 @@ function imageFields(urls) {
   return out;
 }
 
-// Band listings sit near the real price, so their photos come first. Anchor photos
-// only fill in when the band didn't have enough distinct pictures.
 function mergeImages(primary, fallback, mid) {
   const urls = pickImages(primary, mid);
   if (urls.length < 3) {
@@ -105,10 +197,72 @@ function mergeImages(primary, fallback, mid) {
   return imageFields(urls);
 }
 
+function milesFilter(choice, cutoff) {
+  if (!cutoff || !choice || choice === "any") return null;
+  if (choice === "low") return `0-${cutoff - 1}`;
+  if (choice === "high") return `${cutoff}-${MILE_CAP}`;
+  if (choice === "balanced") {
+    const lo = Math.max(0, Math.round(cutoff * 0.75));
+    const hi = Math.min(MILE_CAP, Math.round(cutoff * 1.25));
+    return `${lo}-${hi}`;
+  }
+  return null;
+}
+
+async function findListings(req, res, key, make, model, year) {
+  const condition = req.query.condition === "new" ? "new" : "used";
+  const choice = String(req.query.miles || "");
+  let cutoff = Number(req.query.cutoff);
+  if (!Number.isFinite(cutoff) || cutoff < 5000 || cutoff > MILE_CAP) cutoff = null;
+
+  const p = new URLSearchParams();
+  p.set("vehicle.make", make);
+  p.set("vehicle.model", model);
+  if (year) p.set("vehicle.year", year);
+  p.set("retailListing.used", condition === "used" ? "true" : "false");
+  p.set("retailListing.price", `${HARD_MIN}-${HARD_MAX}`);
+  const band = condition === "used" ? milesFilter(choice, cutoff) : null;
+  if (band) p.set("retailListing.miles", band);
+  p.set("select", "vehicle.vin,vehicle.year,retailListing.price,retailListing.miles,retailListing.used,retailListing.dealer,retailListing.city,retailListing.state,retailListing.vdp");
+  p.set("sort", "price.asc");
+  p.set("limit", String(FIND_LIMIT));
+
+  try {
+    const rows = dedupe(await fetchListings(key, p)).filter((r) => {
+      if (typeof r.price !== "number" || r.price < HARD_MIN || r.price > HARD_MAX) return false;
+      if (condition === "used" && r.used === false) return false;
+      if (condition === "new" && r.used === true) return false;
+      if (band && typeof r.miles === "number") {
+        const [lo, hi] = band.split("-").map(Number);
+        if (r.miles < lo || r.miles > hi) return false;
+      }
+      return true;
+    });
+    res.setHeader("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400");
+    res.status(200).json({
+      source: "auto.dev",
+      condition,
+      mileageCutoff: condition === "used" ? cutoff : null,
+      listings: rows.slice(0, FIND_LIMIT).map((r) => ({
+        price: Math.round(r.price),
+        miles: typeof r.miles === "number" ? Math.round(r.miles) : null,
+        year: typeof r.year === "number" ? r.year : null,
+        dealer: r.dealer,
+        city: r.city,
+        state: r.state,
+        url: r.vdp,
+      })),
+    });
+  } catch (e) {
+    res.status(200).json({ source: "error", listings: [] });
+  }
+}
+
 export default async function handler(req, res) {
   const make = String(req.query.make || "").trim();
   const model = String(req.query.model || "").trim();
   const year = String(req.query.year || "").trim();
+  const condition = req.query.condition === "new" ? "new" : req.query.condition === "used" ? "used" : "";
 
   if (!make || !model) {
     res.status(400).json({ error: "make and model are required" });
@@ -117,53 +271,57 @@ export default async function handler(req, res) {
 
   const key = process.env.AUTODEV_API_KEY;
   if (!key) {
-    res.status(200).json({ priceLow: null, priceHigh: null, source: "no-key" });
+    res.status(200).json({ priceLow: null, priceHigh: null, source: "no-key", listings: [] });
+    return;
+  }
+
+  if (req.query.view === "listings") {
+    await findListings(req, res, key, make, model, year);
     return;
   }
 
   try {
-    // 1) Anchor: a quick natural sample tells us roughly what this car costs.
-    const anchor = await fetchListings(key, make, model, year, HARD_MIN, HARD_MAX, null);
-    const anchorPrices = pricesOf(anchor);
+    const anchor = dedupe(await fetchListings(key, priceParams(make, model, year, HARD_MIN, HARD_MAX, null, condition)));
+    const anchorPrices = anchor.map((r) => r.price).filter((n) => typeof n === "number").sort((a, b) => a - b);
     if (anchorPrices.length < MIN_SAMPLE) {
       const mid = anchorPrices.length ? median(anchorPrices) : null;
       res.status(200).json({
-        priceLow: null, priceHigh: null, count: anchorPrices.length, source: "too-few",
+        priceLow: null, priceHigh: null, count: anchorPrices.length, source: "too-few", condition: condition || null,
         ...imageFields(pickImages(anchor, mid)),
       });
       return;
     }
     const mid = median(anchorPrices);
-
-    // 2) Build a smart band around the car's own price level — this auto-rejects the
-    //    salvage/parts junk at the bottom and the data-error typos at the top, and it
-    //    adapts per car (a Rivian's band is nothing like a Civic's).
     const lo = Math.max(HARD_MIN, mid * 0.4);
     const hi = Math.min(HARD_MAX, mid * 2.5);
 
-    // 3) Sample the clean low and high ends within that band.
     const [lows, highs] = await Promise.all([
-      fetchListings(key, make, model, year, lo, hi, "price.asc"),
-      fetchListings(key, make, model, year, lo, hi, "price.desc"),
+      fetchListings(key, priceParams(make, model, year, lo, hi, "price.asc", condition)),
+      fetchListings(key, priceParams(make, model, year, lo, hi, "price.desc", condition)),
     ]);
-    const lowPrices = pricesOf(lows);
-    const highPrices = pricesOf(highs);
+    const band = dedupe(inBand(anchor.concat(lows, highs), lo, hi, condition));
     const images = mergeImages(lows.concat(highs), anchor, mid);
+    const prices = band.map((r) => r.price).sort((a, b) => a - b);
 
-    if (lowPrices.length < MIN_SAMPLE || highPrices.length < MIN_SAMPLE) {
+    if (prices.length < MIN_SAMPLE) {
       res.status(200).json({
-        priceLow: null, priceHigh: null, count: anchorPrices.length, source: "too-few",
+        priceLow: null, priceHigh: null, count: anchorPrices.length, source: "too-few", condition: condition || null,
         ...images,
       });
       return;
     }
 
-    let priceLow = median(lowPrices);
-    let priceHigh = median(highPrices);
-    if (priceLow > priceHigh) [priceLow, priceHigh] = [priceHigh, priceLow];
+    const body = {
+      condition: condition || null,
+      count: prices.length,
+      source: "auto.dev",
+      typical: { average: average(prices), count: prices.length },
+      ...images,
+    };
+    if (condition !== "new") Object.assign(body, mileageSplit(band));
 
     res.setHeader("Cache-Control", "public, s-maxage=86400, stale-while-revalidate=604800");
-    res.status(200).json({ priceLow, priceHigh, count: lowPrices.length + highPrices.length, source: "auto.dev", ...images });
+    res.status(200).json(body);
   } catch (e) {
     res.status(200).json({ priceLow: null, priceHigh: null, source: "error" });
   }

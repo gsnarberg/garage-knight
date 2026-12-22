@@ -675,6 +675,19 @@ function monthlyPayment(principal) {
 const k$ = (n) => "$" + Math.round(n / 1000) + "K";
 const totalLabel = (lo, hi) => (k$(lo) === k$(hi) ? "≈" + k$(lo) : k$(lo) + " – " + k$(hi));
 const monthlyLabel = (lo, hi) => `≈$${monthlyPayment(lo)}–$${monthlyPayment(hi)}/mo`;
+const moneyLabel = (n) => "$" + Math.round(n).toLocaleString("en-US");
+const milesLabel = (n) => Math.round(n).toLocaleString("en-US");
+// One typical asking price, and the monthly that goes with it. Never a wide range.
+const onePrice = (n, finance) => finance ? `≈$${monthlyPayment(n)}/mo` : moneyLabel(n);
+function listingPrice(live, condition, mileage) {
+  if (!live) return null;
+  if (condition === "new") return live.typical?.average || null;
+  if (mileage === "low") return live.lowerMileage?.average || null;
+  if (mileage === "high") return live.higherMileage?.average || null;
+  const lo = live.lowerMileage?.average, hi = live.higherMileage?.average;
+  if (lo && hi) return Math.round((lo + hi) / 2);
+  return lo || hi || live.typical?.average || null;
+}
 
 // "2015–2019, 2024–2026" ⇄ [2015, …, 2019, 2024, …, 2026]
 function yearList(label) {
@@ -708,13 +721,14 @@ function budgetFit(car, [lo, hi]) {
 // Results are cached for the session so opening Zero In, or expanding a card, doesn't call again.
 const liveCache = new Map();
 const liveInflight = new Map();
-function liveQuery(car) {
+function liveQuery(car, condition) {
   if (!car || !car._key) return "";
   // Wider-catalog variants (e.g. a performance version) skip the lookup: model-wide listings would mislead.
   const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
   if (!make || !model) return "";
   const q = new URLSearchParams({ make, model });
   if (car.liveYears) q.set("year", car.liveYears);
+  q.set("condition", condition === "new" ? "new" : "used");
   return q.toString();
 }
 function loadLive(query) {
@@ -723,7 +737,7 @@ function loadLive(query) {
   const pending = fetch(`/api/car-data?${query}`)
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
-      const useful = d && (d.imageUrl || (typeof d.priceLow === "number" && typeof d.priceHigh === "number"));
+      const useful = d && (d.imageUrl || d.typical || d.lowerMileage || d.higherMileage || (typeof d.priceLow === "number" && typeof d.priceHigh === "number"));
       const value = useful ? d : null;
       liveCache.set(query, value);
       return value;
@@ -733,13 +747,14 @@ function loadLive(query) {
   liveInflight.set(query, pending);
   return pending;
 }
-function useLivePrice(car) {
-  const query = liveQuery(car);
+function useLivePrice(car, condition) {
+  const query = liveQuery(car, condition || car?.newOrUsed);
   const [live, setLive] = useState(() => (query && liveCache.has(query) ? liveCache.get(query) : null));
   useEffect(() => {
     if (!query) return;
     let alive = true;
     if (liveCache.has(query)) { setLive(liveCache.get(query)); return; }
+    setLive(null);
     loadLive(query).then((d) => { if (alive) setLive(d); });
     return () => { alive = false; };
   }, [query]);
@@ -749,8 +764,7 @@ function useLivePrice(car) {
 function MoreMatch({ car, finance, onZeroIn }) {
   const [open, setOpen] = useState(false);
   const panelId = "more-" + String(car._key).replace(/[^a-z0-9]+/gi, "-").toLowerCase();
-  const { priceLowNum: low, priceHighNum: high } = car;
-  const price = "est. " + (finance ? monthlyLabel(low, high) : totalLabel(low, high));
+  const price = car.newOrUsed === "used" ? "typical prices" : "typical price";
   return (
     <div style={{ marginBottom: open ? 16 : 9 }}>
       <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)} style={{
@@ -824,7 +838,8 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   const soldNew = car.avail !== "used";
   useEffect(() => { window.scrollTo(0, 0); }, [cur]);
   const cash = answers?.paymentMethod === "cash";
-  const live = useLivePrice(car);
+  const live = useLivePrice(car, condition || car.newOrUsed);
+  const [findOpen, setFindOpen] = useState(false);
 
   const K = C;
   // Mileage doesn't apply to a new car, so that step is skipped.
@@ -855,7 +870,8 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   // Cash buyers budget a total price; everyone else a monthly payment.
   const comfMo = num(comfortable), ceilMo = num(ceiling);
   const fmt = (n) => cash ? money(n) : money(n) + "/mo";
-  const cmp = cash ? tHigh : tMoHigh;
+  const shopAt = listingPrice(live, condition, mileage);
+  const cmp = shopAt ? (cash ? shopAt : monthlyPayment(shopAt)) : (cash ? tHigh : tMoHigh);
   let budget = null;
   if (comfMo > 0) {
     if (cmp <= comfMo) budget = { level: "green", msg: `That lands comfortably inside your ${fmt(comfMo)} — no stretching needed. Nicely done.` };
@@ -953,12 +969,7 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
       <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 23, lineHeight: 1.3, color: K.text, marginBottom: 14 }}>
         {shopDesc}
       </div>
-      <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
-        <div><div style={{ fontSize: 12.5, color: K.faint, marginBottom: 2 }}>Target price</div>
-          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 26, color: K.gold }}>{totalLabel(tLow, tHigh)}</div></div>
-        <div><div style={{ fontSize: 12.5, color: K.faint, marginBottom: 2 }}>Roughly</div>
-          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 26, color: K.text }}>{monthlyLabel(tLow, tHigh)}</div></div>
-      </div>
+      <PriceSummary car={car} live={live} finance={!cash} used={condition !== "new"} mileage={mileage} estimate={Math.round((tLow + tHigh) / 2)} />
     </div>
 
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
@@ -984,11 +995,15 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
       <strong style={{ color: K.text }}>Smart-buyer benchmark (optional):</strong> the 20/3/8 rule — ~20% down, keep the loan to 3 years, payments under 8% of take-home. A gut-check the pros swear by.
     </div>
 
-    <button onClick={() => onNavigate && onNavigate("decoder", { dealType: answers?.paymentMethod || "finance", price: String(Math.round((tLow + tHigh) / 2)) })} style={{ width: "100%", padding: "15px", borderRadius: 14, cursor: "pointer", background: K.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Found one? Decode the deal →</button>
+    <button onClick={() => onNavigate && onNavigate("decoder", { dealType: answers?.paymentMethod || "finance", price: String(listingPrice(live, condition, mileage) || Math.round((tLow + tHigh) / 2)) })} style={{ width: "100%", padding: "15px", borderRadius: 14, cursor: "pointer", background: K.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Found one? Decode the deal →</button>
+    <button onClick={() => setFindOpen((v) => !v)} aria-expanded={findOpen} style={{ width: "100%", padding: "14px", borderRadius: 14, cursor: "pointer", background: "rgba(207,170,90,0.12)", color: K.gold, border: "1px solid rgba(207,170,90,0.35)", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>
+      {findOpen ? "Hide listings" : "Help me find one"}
+    </button>
+    {findOpen && <ListingFinder car={car} condition={condition === "new" ? "new" : "used"} mileage={condition === "new" ? null : mileage} cutoff={live?.mileageCutoff} dealType={answers?.paymentMethod || "finance"} onNavigate={onNavigate} />}
     <button onClick={() => go(-1)} style={{ width: "100%", padding: "14px", borderRadius: 14, cursor: "pointer", background: "transparent", color: K.dim, border: `1px solid ${K.line}`, fontSize: 14, fontWeight: 600 }}>‹ Back a step</button>
 
     <div style={{ fontSize: 12.5, color: K.faint, lineHeight: 1.5, marginTop: 16, textAlign: "center" }}>
-      Target prices are our estimates from this car's typical price range and your choices. They're a smart starting point, not a quote.
+      Prices from current listings are averages of real asking prices, not a quote. If listings aren't available, we show our own estimate instead.
     </div>
   </>);
 }
@@ -1006,6 +1021,122 @@ const Section = ({ label, color, bg, children }) => (
     <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.55 }}>{children}</div>
   </div>
 );
+
+function PriceSummary({ car, live, finance, used, mileage, estimate }) {
+  const cutoff = live?.mileageCutoff;
+  const lower = live?.lowerMileage;
+  const higher = live?.higherMileage;
+  const typical = live?.typical;
+  const row = (label, group) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline", marginTop: 8 }}>
+      <span style={{ fontSize: 13, color: C.dim, lineHeight: 1.4 }}>{label}</span>
+      <span style={{ textAlign: "right", flexShrink: 0 }}>
+        <span style={{ display: "block", fontSize: 18, fontWeight: 650, color: C.text }}>{onePrice(group.average, finance)}</span>
+        {finance && <span style={{ display: "block", fontSize: 12.5, color: C.faint }}>{moneyLabel(group.average)} total</span>}
+      </span>
+    </div>
+  );
+  let body;
+  if (used && cutoff && (lower || higher)) {
+    body = (
+      <>
+        {lower && row(`Lower mileage · under ${milesLabel(cutoff)} miles`, lower)}
+        {higher && row(`Higher mileage · ${milesLabel(cutoff)} miles or more`, higher)}
+        {live?.mileageNote && <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>{live.mileageNote}</div>}
+        <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
+          Averages of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
+        </div>
+      </>
+    );
+  } else if (!used && typical?.average) {
+    body = (
+      <>
+        {row("Typical new price", typical)}
+        <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
+          Average of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
+        </div>
+      </>
+    );
+  } else if (used && typical?.average) {
+    body = (
+      <>
+        {row("Average asking price", typical)}
+        <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
+          {live?.mileageNote || "Mileage wasn't available on enough listings to split lower and higher miles."} This is one average of current asking prices{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        {row("Our estimate", { average: estimate })}
+        <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
+          Our estimate{car.fitYears ? " for " + car.fitYears : ""}, for the years that fit your budget. Current listing averages aren't in yet.
+        </div>
+      </>
+    );
+  }
+  return <div>{body}</div>;
+}
+
+function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }) {
+  const [state, setState] = useState({ status: "loading", listings: [] });
+  useEffect(() => {
+    const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
+    if (!make || !model) { setState({ status: "empty", listings: [] }); return; }
+    const q = new URLSearchParams({ make, model, view: "listings", condition });
+    if (car.liveYears) q.set("year", car.liveYears);
+    if (condition === "used" && mileage) q.set("miles", mileage);
+    if (condition === "used" && cutoff) q.set("cutoff", String(cutoff));
+    let alive = true;
+    setState({ status: "loading", listings: [] });
+    fetch(`/api/car-data?${q.toString()}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => {
+        if (!alive) return;
+        if (!d || d.source === "error" || d.source === "no-key") setState({ status: "error", listings: [] });
+        else setState({ status: d.listings?.length ? "ready" : "empty", listings: d.listings || [], cutoff: d.mileageCutoff });
+      })
+      .catch(() => { if (alive) setState({ status: "error", listings: [] }); });
+    return () => { alive = false; };
+  }, [car._key, car.liveYears, condition, mileage, cutoff]);
+
+  const band = condition !== "used" ? "new"
+    : mileage === "low" ? "lower-mileage"
+    : mileage === "high" ? "higher-mileage"
+    : "average-mileage";
+  return (
+    <div style={{ border: `1px solid ${C.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "14px 14px 6px", marginBottom: 12 }}>
+      <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.5, marginBottom: 10 }}>
+        {condition === "new" ? "New" : "Used"} {car.name} listings for sale right now{condition === "used" ? `, ${band}` : ""}. Asking prices from dealers, via auto.dev.
+        {condition === "used" && !cutoff ? " The mileage split isn't ready yet, so this list isn't limited by miles." : ""}
+      </div>
+      {state.status === "loading" && <div style={{ fontSize: 14, color: C.faint, padding: "8px 0 14px" }}>Looking up cars for sale…</div>}
+      {state.status === "error" && <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "4px 0 14px" }}>We couldn't load listings just now. Try again in a moment, or decode a deal you already found.</div>}
+      {state.status === "empty" && <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "4px 0 14px" }}>No matching listings turned up for this car and mileage choice. Try a different mileage, or check back later.</div>}
+      {state.status === "ready" && state.listings.map((item, i) => {
+        const where = [item.city, item.state].filter(Boolean).join(", ");
+        return (
+          <div key={(item.url || "") + i} style={{ borderTop: `1px solid ${C.line}`, padding: "12px 0" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "baseline" }}>
+              <span style={{ fontSize: 16, fontWeight: 650, color: C.text }}>{moneyLabel(item.price)}</span>
+              <span style={{ fontSize: 13, color: C.faint }}>{item.year || "Year n/a"}{item.miles != null ? " · " + milesLabel(item.miles) + " mi" : ""}</span>
+            </div>
+            <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.45, marginTop: 3 }}>
+              {[item.dealer, where].filter(Boolean).join(" · ") || "Dealer details weren't listed"}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, fontWeight: 650, color: C.gold }}>View listing</a>}
+              <button type="button" onClick={() => onNavigate && onNavigate("decoder", { dealType, price: String(item.price) })} style={{ background: "none", border: "none", padding: 0, color: C.gold, fontSize: 13, fontWeight: 650, cursor: "pointer" }}>
+                Check this price in the Deal Decoder
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function CarCard({ car, rank, finance, onZeroIn }) {
   const ranked = typeof rank === "number";
@@ -1030,23 +1161,14 @@ function CarCard({ car, rank, finance, onZeroIn }) {
         fontFamily: "'Instrument Serif', serif", color: C.text, lineHeight: 1.2 }}>{car.name}</h3>
       <div style={{ fontSize: 13, color: C.faint, marginTop: 4 }}>{car.facts}</div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "4px 10px", margin: "14px 0 4px",
-        padding: "12px 14px", borderRadius: 12, background: used ? "rgba(120,200,120,0.07)" : "rgba(207,170,90,0.08)",
+      <div style={{ margin: "14px 0 4px", padding: "12px 14px", borderRadius: 12,
+        background: used ? "rgba(120,200,120,0.07)" : "rgba(207,170,90,0.08)",
         border: `1px solid ${used ? "rgba(120,200,120,0.22)" : "rgba(207,170,90,0.22)"}` }}>
-        <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: used ? "#8c8" : C.gold }}>
+        <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: used ? "#8c8" : C.gold }}>
           {used ? "Used" : "New"}
-        </span>
-        <span style={{ fontSize: 18, fontWeight: 600, color: C.text }}>{finance ? monthlyLabel(low, high) : totalLabel(low, high)}</span>
-        <span style={{ fontSize: 13, color: C.faint }}>
-          {finance ? totalLabel(low, high) + " total · " : ""}our estimate{car.fitYears ? " for " + car.fitYears : ""}
-        </span>
-      </div>
-      {live && typeof live.priceLow === "number" && typeof live.priceHigh === "number" && (
-        <div style={{ fontSize: 13, color: C.faint, marginBottom: 4 }}>
-          Listings right now: {totalLabel(live.priceLow, live.priceHigh)} (asking prices via auto.dev{car.fitYears ? ", " + car.fitYears : ""})
-          {live.priceLow > high * 1.15 ? ". Sellers are asking more than our estimate, so be ready to negotiate or look at an older year." : live.priceHigh < low ? ". Listings are running below our estimate, which is good news for you." : ""}
         </div>
-      )}
+        <PriceSummary car={car} live={live} finance={finance} used={used} estimate={Math.round((low + high) / 2)} />
+      </div>
 
       {car.gates?.length > 0 && (
         <div style={{ fontSize: 13.5, color: C.red, lineHeight: 1.5, marginTop: 10 }}>
@@ -1382,7 +1504,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
     const has = (list, prefix) => (Array.isArray(list) ? list : list ? [list] : []).some((x) => x.startsWith(prefix));
     const [bLo, bHi] = priceTier(a);
     if (!car.gates.includes("budget") && bHi < 999999)
-      parts.push(`${fit.years ? "The " + fit.years + " models" : "It"} should land around ${totalLabel(fit.low, fit.high)}, inside your budget`);
+      parts.push(`${fit.years ? "The " + fit.years + " models" : "It"} fit your budget`);
     const ptArr = Array.isArray(a.powertrain) ? a.powertrain : [];
     if (ptArr.includes("ev") && carPowertrains(car).includes("ev")) parts.push("Fully electric, as you asked");
     else if (ptArr.includes("hybrid") && carPowertrains(car).includes("hybrid")) parts.push("Comes as the hybrid you wanted");
