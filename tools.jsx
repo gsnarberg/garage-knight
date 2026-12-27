@@ -1,7 +1,7 @@
 // Deal Decoder + Repair Check. Loaded on demand from App.jsx, so the home page and
 // matchmaker don't download them until someone opens one of these tools.
 import { useState, useMemo } from "react";
-import { C, money, num, cleanNum, Segmented } from "./App.jsx";
+import { C, money, num, cleanNum, Segmented, MathToggle } from "./App.jsx";
 
 export function analyzeDeal(inp) {
   const dealType = inp.dealType || "lease";
@@ -31,10 +31,10 @@ export function analyzeDeal(inp) {
   const flags = [];
   if (dealType === "lease" && cashDown >= 1000)
     flags.push({ level: "red", title: "Cash down on a lease", ask: "Can we restructure this lease with $0 down?",
-      body: `You put ${money(cashDown)} down on a car you hand back. A lease builds zero equity — this only lowers the payment, and it's gone entirely if the car is totaled.` });
+      body: `You put ${money(cashDown)} down on a car you hand back. A lease never becomes yours, so that cash doesn't build ownership — it only lowers the payment, and it's gone if the car is totaled.` });
   if (dealType === "lease" && tradeEquity >= 1000)
     flags.push({ level: "red", title: "You traded owned value into a lease", ask: "What would this look like if I sold my trade separately, or financed instead of leasing?",
-      body: `Your trade carried about ${money(tradeEquity)} of equity. Rolled into a lease, that value disappears over ${term || 36} months with nothing to show for it.` });
+      body: `Your trade was worth about ${money(tradeEquity)} more than you still owed on it. Rolled into a lease, that value disappears over ${term || 36} months with nothing to show for it.` });
   if (negEquity >= 500)
     flags.push({ level: "gold", title: "You owe more than your trade is worth", ask: "Show me exactly where the amount I still owe on my trade went in this deal.",
       body: `You still owe about ${money(negEquity)} more than the dealer is giving you for it. ${cash ? "That gets paid off at signing — it's included in your total." : "Dealers often quietly roll that into the new loan or lease. Ask exactly where it went."}` });
@@ -43,7 +43,7 @@ export function analyzeDeal(inp) {
       body: `${money(maintPerMo)}/mo adds up to ${money(totalMaint)}. A low-mileage ${dealType === "lease" ? "lease" : "car"} usually needs only ~$300–500 of service over this term.` });
   if (otherFees >= 500)
     flags.push({ level: "gold", title: "Unexplained fees", ask: `What is each of the ${money(otherFees)} in other fees for? Please remove any add-ons I didn't ask for.`,
-      body: `${money(otherFees)} in vague "other" charges. Ask for an itemized list — this is where junk add-ons hide (paint/fabric protection, VIN etching, nitrogen, doc padding).` });
+      body: `${money(otherFees)} in vague "other" charges. Ask for a list of every fee — this is where extras hide, like paint protection, VIN etching (a tracking number scratched into the glass), nitrogen in the tires, or a padded paperwork fee.` });
   if (dealType === "finance" && term > 72)
     flags.push({ level: "gold", title: "Very long loan", ask: "What would the payment be on a 60-month loan?",
       body: `${term} months means you'll likely owe more than the car is worth for years. Shorter is safer.` });
@@ -53,12 +53,12 @@ export function analyzeDeal(inp) {
   if (dealType !== "cash") {
     const gap = effectiveMonthly - (monthly + maintPerMo);
     if (gap > 50)
-      flags.push({ level: "gold", title: "Your real payment is higher than it looks", ask: "What's the total out-the-door cost over the whole term, including everything due at signing?",
-        body: `It feels like ${money(monthly + maintPerMo)}/mo — but counting everything you put in, the true cost is about ${money(effectiveMonthly)}/mo.` });
+      flags.push({ level: "gold", title: "Your real payment is higher than it looks", ask: "What's the total to drive away, over the whole loan or lease, including everything due at signing?",
+        body: `It feels like ${money(monthly + maintPerMo)} a month — but counting everything you put in, the true cost is about ${money(effectiveMonthly)} a month.` });
   }
 
   let verdict;
-  if (flags.some((f) => f.level === "red")) verdict = { level: "red", label: "Walk back to the desk" };
+  if (flags.some((f) => f.level === "red")) verdict = { level: "red", label: "Don't sign this yet" };
   else if (flags.length) verdict = { level: "gold", label: "A few things to question" };
   else verdict = { level: "green", label: "This one looks fair" };
 
@@ -173,7 +173,7 @@ export function RepairCheck({ onHome }) {
   const job = what.trim() ? `the ${what.trim()} job` : "this repair";
   const steps = [
     "Get a second written quote. Independent shops often charge less than dealers for labor.",
-    `Ask for ${job} itemized: parts vs. labor, and whether the parts are OEM or aftermarket.`,
+    `Ask for ${job} itemized: parts versus labor, and whether the parts are factory parts from the carmaker or aftermarket parts made by someone else.`,
     "Ask \"Is this a safety issue, and what happens if I wait?\" Some repairs can safely hold a while.",
     "Say no to \"while we're in there…\" add-ons you didn't come in for, unless they explain why.",
   ];
@@ -195,7 +195,7 @@ export function RepairCheck({ onHome }) {
         <Field label="Repair quote" v={repairCost} set={setRepairCost}
           help={`The total the shop quoted for this repair. Ask for it in writing, itemized.`} />
         <Field label="What's your car worth?" v={carValue} set={setCarValue}
-          help={`A rough resale value. A quick Kelley Blue Book or Edmunds lookup for your year, trim, and mileage gets you close.`} />
+          help={`A rough resale value. A quick Kelley Blue Book or Edmunds lookup for your year, version (sometimes called the trim), and mileage gets you close.`} />
       </div>
       <div style={{ marginBottom: 24 }}>
         <Segmented label="Any other problems with the car lately?" value={health} onChange={setHealth}
@@ -212,15 +212,19 @@ export function RepairCheck({ onHome }) {
           <div style={eyebrow(tone[r.verdict.level])}>Should you do it?</div>
           <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 29, lineHeight: 1.08, marginBottom: 10 }}>{r.verdict.label}</div>
           <div style={{ fontSize: 14.5, color: C.dim, lineHeight: 1.55, marginBottom: 14 }}>{r.verdict.note}</div>
-          <MathRows rows={[
-            ["Repair quote", money(r.cost)],
-            ["Your car's value (your estimate)", money(r.value)],
-            ["Repair as a share of the car's value", Math.round(r.ratio * 100) + "%", true],
-          ]} />
-          <div style={{ fontSize: 13, color: C.faint, lineHeight: 1.5, marginTop: 10 }}>
-            Our rule of thumb, not repair-cost data: under 25% is usually worth fixing, 25–50% often is, 50–100% only if the car is otherwise solid, and 100%+ means weigh replacing it.
-            {health !== "none" && " Because the car has had other problems, we count this repair as a bigger share."}
-          </div>
+          <MathToggle>
+            <MathRows rows={[
+              ["Repair quote", money(r.cost)],
+              ["Your car's value (your estimate)", money(r.value)],
+              ["Repair as a share of the car's value", Math.round(r.ratio * 100) + "%", health === "none"],
+              ...(health !== "none" ? [["After counting other recent problems", Math.round(r.weighted * 100) + "%", true]] : []),
+            ]} />
+            <div style={{ fontSize: 13, color: C.faint, lineHeight: 1.5, marginTop: 10 }}>
+              Our rule of thumb, not repair-cost data: under 25% is usually worth fixing, 25–50% often is, 50–100% only if the car is otherwise solid, and 100% or more means weigh replacing it.
+              {health === "some" && " Because the car has had a few other problems, we multiply that share by 1.25."}
+              {health === "many" && " Because the car has had lots of other problems, we multiply that share by 1.6."}
+            </div>
+          </MathToggle>
         </div>
       )}
 
@@ -278,7 +282,7 @@ export function DealDecoder({ onHome, prefill }) {
 
       {/* Deal type */}
       <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
-        {[["finance", "Finance"], ["lease", "Lease"], ["cash", "Cash"]].map(([v, label]) => (
+        {[["finance", "Loan"], ["lease", "Lease"], ["cash", "Cash"]].map(([v, label]) => (
           <button key={v} onClick={() => pickType(v)} aria-pressed={dealType === v} style={{
             flex: 1, padding: "11px 0", borderRadius: 12, cursor: "pointer", fontSize: 14, fontWeight: 600,
             background: dealType === v ? "rgba(207,170,90,0.16)" : "rgba(255,255,255,0.04)",
@@ -286,6 +290,9 @@ export function DealDecoder({ onHome, prefill }) {
             color: dealType === v ? C.gold : C.dim }}>{label}</button>
         ))}
       </div>
+      <p style={{ fontSize: 13, color: C.faint, lineHeight: 1.5, margin: "-8px 0 18px" }}>
+        A loan means monthly payments until you own the car. A lease means you pay to use it, then give it back. Cash means you pay the price up front.
+      </p>
 
       {example && (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 13, color: C.dim,
@@ -299,8 +306,8 @@ export function DealDecoder({ onHome, prefill }) {
 
       {/* Inputs */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
-        <Field label="Sticker / sale price" v={price} set={ed(setPrice)}
-          help={`The price of the car itself, before fees and interest. Ask the dealer: "What's the selling price of the vehicle?" — not the monthly payment.`} />
+        <Field label="Sale price" v={price} set={ed(setPrice)}
+          help={`The price of the car itself, before fees and interest. The sticker price, sometimes called MSRP, is the maker's suggested price — the sale price is what you're actually being charged. Ask the dealer: "What's the selling price of the vehicle?" — not the monthly payment.`} />
         {dealType !== "cash" && <Field label="Monthly payment" v={monthly} set={ed(setMonthly)}
           help={`What you'll pay every month. Ask: "What's the exact monthly payment, and what's bundled into it?"`} />}
         {dealType !== "cash" && <Field label="Term (months)" v={termMonths} set={ed(setTermMonths)} dollar={false}
@@ -322,7 +329,7 @@ export function DealDecoder({ onHome, prefill }) {
         {dealType !== "cash" && <Field label="Maintenance / mo" v={maintPerMo} set={ed(setMaintPerMo)}
           help={`Any service or maintenance plan added to your monthly bill. Ask: "Is a maintenance plan bundled in, and how much per month is it?"`} />}
         <Field label={'Other / "misc" fees'} v={otherFees} set={ed(setOtherFees)}
-          help={`Extra add-ons and fees beyond the car — paint protection, VIN etching, doc fees, and the like. Ask: "Give me the full itemized, out-the-door breakdown of every fee."`} />
+          help={`Extra add-ons and fees beyond the car — paint protection, VIN etching, and the dealer paperwork fee (often called a doc fee). Ask: "Give me the full out-the-door price — the total I pay to drive away, including every fee."`} />
       </div>}
 
       {!ready && (
@@ -347,16 +354,15 @@ export function DealDecoder({ onHome, prefill }) {
           {r.flags.length > 0 && ` We found ${r.flags.length} thing${r.flags.length > 1 ? "s" : ""} worth questioning below.`}
         </div>
         <div style={{ display: "flex", gap: 22, flexWrap: "wrap" }}>
-          <Stat label={dealType === "cash" ? "Total cost" : "TRUE cost / month"}
+          <Stat label={dealType === "cash" ? "Total cost" : "True cost per month"}
             value={dealType === "cash" ? money(r.totalCost) : money(r.effectiveMonthly)}
-            sub={dealType !== "cash" ? `feels like ${money(r.monthly + r.maintPerMo)}/mo` : null} big />
+            sub={dealType !== "cash" ? `The monthly bill looks like ${money(r.monthly + r.maintPerMo)}. The true cost also counts cash down, trade-in, and fees, spread across the months.` : null} big />
           {cash ? r.tradeEquity > 0 && <Stat label="Cash due after trade-in" value={money(r.cashDue)} />
             : <Stat label="Total over term" value={money(r.totalCost)} />}
           <Stat label="You own at the end" value={r.ownsAtEnd ? "The car" : "Nothing"}
             tone={r.ownsAtEnd ? C.green : C.red} />
         </div>
-        <details style={{ marginTop: 14 }}>
-          <summary style={{ cursor: "pointer", color: C.gold, fontSize: 14, fontWeight: 600, padding: "6px 0" }}>Show the math</summary>
+        <MathToggle>
           <MathRows rows={cash ? [
             ["Car price", money(num(price))],
             ["Other fees", money(r.otherFees)],
@@ -372,8 +378,8 @@ export function DealDecoder({ onHome, prefill }) {
             ["Total you put in", money(r.totalCost), true],
             [`÷ ${r.term} months = true cost per month`, money(r.effectiveMonthly), true],
           ]} />
-          <div style={{ fontSize: 13, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>All from the numbers you typed in. Taxes are only included if they're in the dealer's figures.</div>
-        </details>
+          <div style={{ fontSize: 13, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>All from the numbers you typed in. Taxes are only included if they're in the dealer's figures. Trade-in equity means what your current car is worth minus what you still owe on it.</div>
+        </MathToggle>
       </div>
 
       {/* Fair-deal target */}
@@ -385,8 +391,8 @@ export function DealDecoder({ onHome, prefill }) {
           </div>
           <div style={{ fontSize: 15, lineHeight: 1.6, color: C.text, marginBottom: overBy > 500 || overBy < -500 ? 12 : 4 }}>
             {dealType === "cash"
-              ? <>At this price, a fair all-in total lands around <strong style={{ color: C.gold }}>{money(fair.fairTotal)}</strong> (about 9% tax &amp; title plus a ~$150 doc fee). The fees are where dealers pad cash deals.</>
-              : <>A fair version looks like about <strong style={{ color: C.gold }}>{money(fair.fairMonthly)}/mo</strong>, <strong style={{ color: C.gold }}>{fair.fairDown > 0 ? money(fair.fairDown) + " down" : "$0 down"}</strong> — roughly <strong style={{ color: C.gold }}>{money(fair.fairTotal)}</strong> all in.</>}
+              ? <>At this price, a fair total to drive away lands around <strong style={{ color: C.gold }}>{money(fair.fairTotal)}</strong>. The fees are where dealers pad cash deals.</>
+              : <>A fair version looks like about <strong style={{ color: C.gold }}>{money(fair.fairMonthly)} a month</strong>, <strong style={{ color: C.gold }}>{fair.fairDown > 0 ? money(fair.fairDown) + " down" : "$0 down"}</strong> — roughly <strong style={{ color: C.gold }}>{money(fair.fairTotal)}</strong> in total.</>}
           </div>
           {overBy > 500 && (
             <div style={{ fontSize: 14.5, fontWeight: 700, color: C.red }}>
@@ -403,9 +409,12 @@ export function DealDecoder({ onHome, prefill }) {
               You're right around a fair deal — this checks out.
             </div>
           )}
-          <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.5, marginTop: 10 }}>
-            Our ballpark, not a quote. It assumes {dealType === "cash" ? "about 9% tax & title and a $150 doc fee" : dealType === "lease" ? "a monthly payment of about 1.2% of the price (a common rule of thumb, tax included)" : "about 7% APR, 9% tax & title and a $150 doc fee"}. Your state, credit and the exact car will move it. Aim for this; don't treat it as exact.
-          </div>
+          <MathToggle>
+            <p style={{ margin: "0 0 8px" }}>Our ballpark, not a quote. Your state, credit, and the exact car will move it.</p>
+            {dealType === "cash" && <p style={{ margin: 0 }}>We start with the sale price, add about 9% for sales tax and title, and add a $150 paperwork fee (the doc fee). That total is the fair drive-away price.</p>}
+            {dealType === "lease" && <p style={{ margin: 0 }}>We estimate the monthly payment as about 1.2% of the sale price, tax included. MSRP, the maker's suggested sticker price, is often higher than the sale price, so use the price you're actually being charged. Then we multiply by {fair.term} months.</p>}
+            {dealType === "finance" && <p style={{ margin: 0 }}>We start with the sale price, add about 9% for tax and title and a $150 paperwork fee, then subtract your down payment and any trade-in value above what you still owe. On what's left, we estimate a loan at about 7% APR (the yearly interest rate) over {fair.term} months.</p>}
+          </MathToggle>
         </div>
       )}
 
@@ -423,16 +432,16 @@ export function DealDecoder({ onHome, prefill }) {
       ))}
 
       <NextSteps title="Before you sign" copyLabel="Copy my questions for the dealer" items={[
-        "Ask for the itemized, out-the-door price in writing.",
+        "Ask for the out-the-door price in writing — the total to drive away, with every fee listed.",
         ...r.flags.map((f) => f.ask),
-        ...(dealType === "finance" ? ["Get a loan pre-approval from your bank or a credit union, so you can compare their rate with the dealer's."] : []),
+        ...(dealType === "finance" ? ["Get a loan pre-approval from your bank or a credit union — a written offer of the rate they'll lend at — so you can compare it with the dealer's rate."] : []),
         "It's fine to say \"I need to sleep on it.\" A good deal will still be there tomorrow.",
       ]} />
 
       </>)}
 
       <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.5, marginTop: 20, textAlign: "center" }}>
-        Estimates for guidance, not financial advice. Always get an itemized, out-the-door quote in writing.
+        Estimates for guidance, not financial advice. Always get the out-the-door price in writing — the total to drive away, with every fee listed.
       </div>
     </div>
   );

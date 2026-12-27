@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, useId, lazy, Suspense } from "react";
 
 // ─────────────────────────────────────────────────────────────
 //  THE ANTI-DEALERSHIP — Deal Decoder
@@ -73,9 +73,9 @@ export function expandCar([mi, model, fam, base, y0, y1, body, seats, pw, flags,
     drive: CODES[drive], aesthetic: split(aes), cabin: split(cabin), luxury: !!(flags & 4), awd: !!(flags & 1), manual: !!(flags & 2),
     reliability: LEVEL[r[0]], techComplexity: LEVEL[r[1]], depreciation: LEVEL[r[2]], efficiency: LEVEL[r[3]], uniqueness: LEVEL[r[4]],
     power: [{ g: "gas", h: "hybrid", e: "ev" }[pw]],
-    visceral: (pw === "e" ? "EPA-rated at up to " + mpg + " MPGe" + (range ? ", with up to about " + range + " miles of range" : "") : "EPA-rated at up to " + mpg + " MPG combined")
-      + (flags & 1 ? ". Offered with all- or four-wheel drive" : "") + (flags & 2 ? ". Offered with a manual" : "") + ".",
-    watchOut: "We haven't written a hands-on review of this " + kind + " yet. The specs are EPA data; the price range and ratings are our estimates. Look up the exact year's recalls and reliability record before you commit.",
+    visceral: (pw === "e" ? "Government efficiency rating: up to " + mpg + " MPGe (miles per gallon equivalent — how far it goes on electricity, compared with gas)" + (range ? ", with up to about " + range + " miles of range" : "") : "Government fuel rating: up to " + mpg + " MPG (miles per gallon), combined city and highway")
+      + (flags & 1 ? ". Offered with all-wheel or four-wheel drive, so power can go to all four wheels" : "") + (flags & 2 ? ". Offered with a manual, so you shift the gears yourself" : "") + ".",
+    watchOut: "We haven't written a hands-on review of this " + kind + " yet. The fuel numbers are official government ratings; the price and ratings are our estimates. Look up the exact year's recalls and reliability record before you commit.",
     proTip: "Ask for the vehicle history report, and have an independent mechanic do a pre-purchase inspection before you pay.",
   };
 }
@@ -878,8 +878,8 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   }
 
   const yearGuide = condition === "new" ? "the newest one or two model years"
-    : "roughly 3–5 years old — where the steepest depreciation is already behind it";
-  const trimWord = trim === "loaded" ? "a top trim" : trim === "essentials" ? "a base or mid trim" : "a mid trim";
+    : "roughly 3–5 years old — after the biggest drop in value has already happened";
+  const trimWord = trim === "loaded" ? "a fully equipped" : trim === "essentials" ? "a basic or mid-level" : "a mid-level";
   const mileWord = mileage === "low" ? "lower-mileage" : mileage === "high" ? "higher-mileage" : "average-mileage";
   const shopDesc = condition === "new"
     ? `${trimWord} ${name} — ${yearGuide}.`
@@ -935,9 +935,9 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
     {nextBtn}</>);
 
   if (cur === "condition") return wrap(<>{dots}{h1(soldNew ? "Brand new, or smart used?" : "A smart used one it is.")}{sub(soldNew ? "A gently-used one is often ~25–30% cheaper for ~90% of the car." : "Pick this to continue.")}
-    {soldNew ? <ZeroInOption label="Brand new" sub="Latest model, full warranty — for a premium." selected={condition === "new"} onClick={() => setCondition("new")} />
+    {soldNew ? <ZeroInOption label="Brand new" sub="The latest model, with the full factory warranty — the promise to fix certain problems for a set time. It costs more." selected={condition === "new"} onClick={() => setCondition("new")} />
         : <div style={{ fontSize: 14, color: K.dim, marginBottom: 10 }}>This one isn't sold new anymore, so a good used one is the way to go.</div>}
-    <ZeroInOption label="Let someone else eat the depreciation" sub="A few years old — the smart-money sweet spot." selected={condition === "used"} onClick={() => setCondition("used")} />
+    <ZeroInOption label="Let someone else take the first drop in value" sub="A few years old — often the best value, because the first owner already paid for the steepest price drop." selected={condition === "used"} onClick={() => setCondition("used")} />
     {nextBtn}</>);
 
   if (cur === "budget") {
@@ -973,9 +973,9 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
       <div style={{ fontSize: 12, letterSpacing: 1.5, fontWeight: 700, color: K.gold, marginBottom: 4 }}>TUNE YOUR TARGET</div>
       <div style={{ fontSize: 12.5, color: K.faint, lineHeight: 1.5, marginBottom: 14 }}>Adjust any of these — the price and budget check update instantly.</div>
-      <Segmented label="Trim level" options={[{ v: "essentials", label: "Essentials" }, { v: "middle", label: "Mid" }, { v: "loaded", label: "Loaded" }]} value={trim} onChange={setTrim} />
+      <Segmented label="How equipped — the version, sometimes called the trim" options={[{ v: "essentials", label: "Basic" }, { v: "middle", label: "Mid" }, { v: "loaded", label: "Fully equipped" }]} value={trim} onChange={setTrim} />
       {soldNew && <Segmented label="New or used" options={[{ v: "new", label: "New" }, { v: "used", label: "Used" }]} value={condition} onChange={setCondition} />}
-      <Segmented label={condition === "new" ? "Mileage — n/a for a new car" : "Mileage"} options={[{ v: "low", label: "Low" }, { v: "balanced", label: "Average" }, { v: "high", label: "Higher" }]} value={condition === "new" ? null : mileage} onChange={setMileage} disabled={condition === "new"} />
+      <Segmented label={condition === "new" ? "Miles — doesn't apply to a new car" : "Miles on the car"} options={[{ v: "low", label: "Low" }, { v: "balanced", label: "Average" }, { v: "high", label: "Higher" }]} value={condition === "new" ? null : mileage} onChange={setMileage} disabled={condition === "new"} />
     </div>
 
     {budget && (
@@ -990,7 +990,10 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
     )}
 
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16, fontSize: 13, lineHeight: 1.55, color: K.dim }}>
-      <strong style={{ color: K.text }}>Smart-buyer benchmark (optional):</strong> the 20/3/8 rule — ~20% down, keep the loan to 3 years, payments under 8% of take-home. A gut-check the pros swear by.
+      <strong style={{ color: K.text }}>A simple budget check (optional):</strong> put about 20% down, keep the loan to 3 years, and keep the payment under 8% of your take-home pay. People call this the 20/3/8 rule.
+      <MathToggle>
+        <p style={{ margin: 0 }}>Example: if you take home $4,000 a month, 8% is $320. On a $30,000 car, 20% down is $6,000, leaving $24,000 to borrow. This is a gut-check, not a requirement. Your comfort number still comes first.</p>
+      </MathToggle>
     </div>
 
     <button onClick={() => onNavigate && onNavigate("decoder", { dealType: answers?.paymentMethod || "finance", price: String(listingPrice(live, condition, mileage) || Math.round((tLow + tHigh) / 2)) })} style={{ width: "100%", padding: "15px", borderRadius: 14, cursor: "pointer", background: K.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Found one? Decode the deal →</button>
@@ -1011,7 +1014,7 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
 // render — that reset live prices and photos and dropped keyboard focus.
 const SOURCE_NOTE = {
   featured: "Written by Garage Knight from our own research. The price is our estimate for the years shown.",
-  gen: "Specs are EPA data (fueleconomy.gov). The price range and ratings are our estimates.",
+  gen: "Fuel numbers are official government ratings from fueleconomy.gov. The price and the other ratings are our estimates.",
 };
 const Section = ({ label, color, bg, children }) => (
   <div style={{ padding: "12px 14px", background: bg, borderRadius: 10, marginBottom: 10, borderLeft: `3px solid ${color}` }}>
@@ -1019,6 +1022,38 @@ const Section = ({ label, color, bg, children }) => (
     <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.55 }}>{children}</div>
   </div>
 );
+
+export function MathToggle({ children }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div style={{ marginTop: 6 }}>
+      <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)} style={{
+        background: "none", border: "none", padding: "10px 0", minHeight: 44, color: C.gold,
+        fontSize: 13.5, fontWeight: 650, cursor: "pointer",
+      }}>{open ? "Hide the math" : "Show the math"}</button>
+      {open && <div id={id} style={{ fontSize: 13, color: C.dim, lineHeight: 1.55, paddingBottom: 4 }}>{children}</div>}
+    </div>
+  );
+}
+
+function plainSpeak(text) {
+  if (!text) return text;
+  return String(text)
+    .replace(/depreciation hit/gi, "big drop in value")
+    .replace(/depreciation/gi, "drop in value")
+    .replace(/certified pre-owned/gi, "certified pre-owned (a used car the maker inspected and warrantied)")
+    .replace(/\bCPO\b/g, "certified pre-owned (a used car the maker inspected and warrantied)")
+    .replace(/\btrims\b/gi, "versions")
+    .replace(/\btrim\b/gi, "version")
+    .replace(/\bAWD\b/g, "all-wheel drive (power to all four wheels)")
+    .replace(/\bMPGe\b/g, "MPGe (miles per gallon equivalent, for electric cars)")
+    .replace(/\bMPG\b/g, "MPG (miles per gallon)")
+    .replace(/\bOEM\b/g, "factory parts from the carmaker")
+    .replace(/aftermarket/gi, "aftermarket (parts not made by the carmaker)")
+    .replace(/\bturbocharged\b/gi, "turbocharged (a booster that adds engine power)")
+    .replace(/\bturbo\b/gi, "turbo (a booster that adds engine power)");
+}
 
 function PriceSummary({ car, live, finance, used, mileage, estimate }) {
   const cutoff = live?.mileageCutoff;
@@ -1057,6 +1092,13 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Averages of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
         </div>
+        <MathToggle>
+          {higher && <p style={{ margin: "0 0 8px" }}>Lower average: we averaged {higher.count} current asking prices for listings at or above {milesLabel(cutoff)} miles{higher.yearAvg ? ", whose model years average " + Math.round(higher.yearAvg) : ""}.</p>}
+          {typical?.average && <p style={{ margin: "0 0 8px" }}>Middle average: we averaged {typical.count} current asking prices for this used car, across both mileage groups.</p>}
+          {lower && <p style={{ margin: "0 0 8px" }}>Higher average: we averaged {lower.count} current asking prices for listings under {milesLabel(cutoff)} miles{lower.yearAvg ? ", whose model years average " + Math.round(lower.yearAvg) : ""}.</p>}
+          <p style={{ margin: "0 0 8px" }}>The cutoff is the middle mileage of those listings, rounded to the nearest 5,000 miles. Source: auto.dev dealer listings. These are averages, not a quote.</p>
+          {finance && <p style={{ margin: 0 }}>Each monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+        </MathToggle>
       </>
     );
   } else if (!used && typical?.average) {
@@ -1066,6 +1108,10 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Average of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
         </div>
+        <MathToggle>
+          <p style={{ margin: "0 0 8px" }}>We averaged {typical.count} current asking prices for new listings of this car. Source: auto.dev. This is an average, not a quote.</p>
+          {finance && <p style={{ margin: 0 }}>The monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+        </MathToggle>
       </>
     );
   } else if (used && typical?.average) {
@@ -1075,6 +1121,10 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           {live?.mileageNote || "Mileage wasn't available on enough listings to split lower and higher miles."} This is one average of current asking prices{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
         </div>
+        <MathToggle>
+          <p style={{ margin: "0 0 8px" }}>We averaged {typical.count} current asking prices from auto.dev. This is an average, not a quote.</p>
+          {finance && <p style={{ margin: 0 }}>The monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+        </MathToggle>
       </>
     );
   } else {
@@ -1084,6 +1134,9 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Our estimate{car.fitYears ? " for " + car.fitYears : ""}, for the years that fit your budget. Current listing averages aren't in yet.
         </div>
+        {finance && <MathToggle>
+          <p style={{ margin: 0 }}>This monthly figure starts from our price estimate of {moneyLabel(estimate)}, then assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. It is not a lender's offer.</p>
+        </MathToggle>}
       </>
     );
   }
@@ -1197,10 +1250,10 @@ function CarCard({ car, rank, finance, onZeroIn }) {
         </ul>
       </div>
 
-      {!car.gen && <Section label="What it feels like" color={C.gold} bg="rgba(255,255,255,0.03)">{car.visceral}</Section>}
-      {car.gen && <Section label="The facts" color={C.gold} bg="rgba(255,255,255,0.03)">{car.visceral}</Section>}
-      <Section label={car.gen ? "Good to know" : "Watch out for"} color="#e0a95a" bg="rgba(220,160,80,0.04)">{car.watchOut}</Section>
-      <Section label="Pro tip" color="#9cc9ee" bg="rgba(120,180,220,0.04)">{car.proTip}</Section>
+      {!car.gen && <Section label="What it feels like" color={C.gold} bg="rgba(255,255,255,0.03)">{plainSpeak(car.visceral)}</Section>}
+      {car.gen && <Section label="The facts" color={C.gold} bg="rgba(255,255,255,0.03)">{plainSpeak(car.visceral)}</Section>}
+      <Section label={car.gen ? "Good to know" : "Watch out for"} color="#e0a95a" bg="rgba(220,160,80,0.04)">{plainSpeak(car.watchOut)}</Section>
+      <Section label="Pro tip" color="#9cc9ee" bg="rgba(120,180,220,0.04)">{plainSpeak(car.proTip)}</Section>
       <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.5, marginTop: 4 }}>{SOURCE_NOTE[car.gen ? "gen" : "featured"]}</div>
       <button onClick={() => onZeroIn(car)} style={{
         width: "100%", marginTop: 14, padding: "14px", borderRadius: 12, cursor: "pointer",
@@ -1518,13 +1571,13 @@ function CarMatchmaker({ onHome, onNavigate }) {
       parts.push(`${fit.years ? "The " + fit.years + " models" : "It"} fit your budget`);
     const ptArr = Array.isArray(a.powertrain) ? a.powertrain : [];
     if (ptArr.includes("ev") && carPowertrains(car).includes("ev")) parts.push("Fully electric, as you asked");
-    else if (ptArr.includes("hybrid") && carPowertrains(car).includes("hybrid")) parts.push("Comes as the hybrid you wanted");
+    else if (ptArr.includes("hybrid") && carPowertrains(car).includes("hybrid")) parts.push("Comes as a hybrid — a gas engine plus a battery that helps save fuel");
     const db = a.dealbreakers || [];
     if (db.includes("Must be a truck / pickup") && car.body === "truck") parts.push("It's the pickup you need");
     if (db.includes("Must be a convertible") && car.body === "convertible") parts.push("The open-top car you asked for");
     if (db.includes("Must be an SUV / crossover") && car.body === "suv") parts.push("The SUV shape you asked for");
-    if (db.includes("Manual transmission") && carHasManual(car)) parts.push("You can still get it with a proper manual");
-    if (db.includes("All-wheel / 4-wheel drive") && carHasAWD(car)) parts.push("Offered with all- or four-wheel drive");
+    if (db.includes("Manual transmission") && carHasManual(car)) parts.push("You can still get it with a manual, so you shift the gears yourself");
+    if (db.includes("All-wheel / 4-wheel drive") && carHasAWD(car)) parts.push("Offered with all-wheel or four-wheel drive, so power can go to all four wheels");
     if (has(a.driveStyle, "Commanding") && ["suv", "truck", "minivan"].includes(car.body)) parts.push("Sits up high, with the view you wanted");
     if ((a.cargoNeeds?.startsWith("Serious") || (Array.isArray(a.primaryUse) ? a.primaryUse : []).some((u) => u.startsWith("I work out of"))) && ["suv", "wagon", "minivan", "truck"].includes(car.body))
       parts.push("Room for the cargo you described");
@@ -1697,7 +1750,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
               { value: "gas", label: "Gas", icon: "⛽",
                 desc: "Familiar, fuel up anywhere, the widest selection of cars" },
               { value: "hybrid", label: "Hybrid", icon: "🔋",
-                desc: "Big fuel savings, no plugging in required" },
+                desc: "A gas engine plus a battery that helps save fuel. No plugging in required." },
               { value: "ev", label: "Electric", icon: "⚡",
                 desc: "Instant, silent, cheapest per mile — best if you can charge at home" },
               { value: "any", label: "I'm open — surprise me", icon: "🤷",
@@ -1913,13 +1966,13 @@ function CarMatchmaker({ onHome, onNavigate }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {[
               { value: "Must be a truck / pickup", icon: "🛻" },
-              { value: "Must be an SUV / crossover", icon: "🚙" },
+              { value: "Must be an SUV / crossover", icon: "🚙", desc: "A crossover is a car-based SUV: higher up, easier to get into." },
               { value: "No SUVs or trucks — just a car", icon: "🚗" },
-              { value: "Manual transmission", icon: "🕹️" },
-              { value: "All-wheel / 4-wheel drive", icon: "❄️" },
+              { value: "Manual transmission", icon: "🕹️", desc: "You shift the gears yourself, with a clutch pedal." },
+              { value: "All-wheel / 4-wheel drive", icon: "❄️", desc: "Power can go to all four wheels. Helpful in rain, snow, and loose ground." },
               { value: "Must be a convertible", icon: "🌤️" },
             ].map((o) => (
-              <Pill key={o.value} label={o.value} icon={o.icon}
+              <Pill key={o.value} label={o.value} icon={o.icon} desc={o.desc}
                 selected={answers.dealbreakers.includes(o.value)}
                 onClick={() => toggleMulti("dealbreakers", o.value)} />
             ))}
@@ -1940,9 +1993,9 @@ function CarMatchmaker({ onHome, onNavigate }) {
           <div style={{ fontSize: 13, color: "rgba(237,232,220,0.68)", marginBottom: 10, fontWeight: 600 }}>How are you planning to pay?</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 24 }}>
             {[
-              { value: "finance", label: "Finance it — monthly payment", icon: "🏦" },
-              { value: "lease", label: "Lease it — monthly payment", icon: "🔁" },
-              { value: "cash", label: "Pay cash — total price", icon: "💵" },
+              { value: "finance", label: "Loan — monthly payment, and you own it", icon: "🏦" },
+              { value: "lease", label: "Lease — monthly payment, then you give it back", icon: "🔁" },
+              { value: "cash", label: "Pay cash — the full price up front", icon: "💵" },
             ].map((o) => (
               <Pill key={o.value} label={o.label} icon={o.icon}
                 selected={answers.paymentMethod === o.value} onClick={() => update("paymentMethod", o.value)} />
@@ -1960,8 +2013,8 @@ function CarMatchmaker({ onHome, onNavigate }) {
               fontSize: 13.5, lineHeight: 1.65, color: "rgba(237,232,220,0.7)" }}>
               <div style={{ marginBottom: 12 }}>
                 <strong style={{ color: "#cfaa5a" }}>🏦 Finance (loan)</strong><br/>
-                <span style={{ color: "rgba(237,232,220,0.68)" }}>Pros:</span> You own it at the end and build equity; no mileage limits; sell or modify whenever you want.<br/>
-                <span style={{ color: "rgba(237,232,220,0.68)" }}>Cons:</span> Higher monthly payment than leasing; you absorb the depreciation; longer loans pile on interest.
+                <span style={{ color: "rgba(237,232,220,0.68)" }}>Pros:</span> You own it at the end. The part you have paid off is yours — that's equity. No mileage limits. You can sell or modify it whenever you want.<br/>
+                <span style={{ color: "rgba(237,232,220,0.68)" }}>Cons:</span> Higher monthly payment than leasing. You absorb the drop in value. Longer loans pile on interest.
               </div>
               <div style={{ marginBottom: 12 }}>
                 <strong style={{ color: "#cfaa5a" }}>🔁 Lease</strong><br/>
@@ -2022,7 +2075,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
           <div style={{ padding: "14px 16px", background: "rgba(207,170,90,0.06)",
             border: "1px solid rgba(207,170,90,0.12)", borderRadius: 12, marginBottom: 14,
             fontSize: 13, color: "rgba(237,232,220,0.68)", lineHeight: 1.55 }}>
-            💡 A quick thought: a 3-year-old car with 30K miles has already taken its biggest depreciation hit — someone else paid for that. You can often get a $60K car for $35K, and it drives exactly the same. Some of the most beloved cars ever made are 5–15 years old.
+            💡 A quick thought: a 3-year-old car with 30,000 miles has already taken its biggest drop in value — someone else paid for that. You can often get a $60K car for $35K, and it drives exactly the same. Some of the most beloved cars ever made are 5–15 years old.
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {[
