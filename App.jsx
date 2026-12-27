@@ -682,11 +682,9 @@ const onePrice = (n, finance) => finance ? `≈$${monthlyPayment(n)}/mo` : money
 function listingPrice(live, condition, mileage) {
   if (!live) return null;
   if (condition === "new") return live.typical?.average || null;
-  if (mileage === "low") return live.lowerMileage?.average || null;
-  if (mileage === "high") return live.higherMileage?.average || null;
-  const lo = live.lowerMileage?.average, hi = live.higherMileage?.average;
-  if (lo && hi) return Math.round((lo + hi) / 2);
-  return lo || hi || live.typical?.average || null;
+  if (mileage === "low") return live.lowerMileage?.average || live.typical?.average || null;
+  if (mileage === "high") return live.higherMileage?.average || live.typical?.average || null;
+  return live.typical?.average || live.lowerMileage?.average || live.higherMileage?.average || null;
 }
 
 // "2015–2019, 2024–2026" ⇄ [2015, …, 2019, 2024, …, 2026]
@@ -1027,21 +1025,34 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
   const lower = live?.lowerMileage;
   const higher = live?.higherMileage;
   const typical = live?.typical;
-  const row = (label, group) => (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline", marginTop: 8 }}>
-      <span style={{ fontSize: 13, color: C.dim, lineHeight: 1.4 }}>{label}</span>
-      <span style={{ textAlign: "right", flexShrink: 0 }}>
-        <span style={{ display: "block", fontSize: 18, fontWeight: 650, color: C.text }}>{onePrice(group.average, finance)}</span>
-        {finance && <span style={{ display: "block", fontSize: 12.5, color: C.faint }}>{moneyLabel(group.average)} total</span>}
-      </span>
+  const row = (label, group, explain) => (
+    <div style={{ marginTop: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline" }}>
+        <span style={{ fontSize: 13.5, fontWeight: 650, color: C.text, lineHeight: 1.35 }}>{label}</span>
+        <span style={{ textAlign: "right", flexShrink: 0 }}>
+          <span style={{ display: "block", fontSize: 18, fontWeight: 650, color: C.text }}>{onePrice(group.average, finance)}</span>
+          {finance && <span style={{ display: "block", fontSize: 12.5, color: C.faint }}>{moneyLabel(group.average)} total</span>}
+        </span>
+      </div>
+      {explain && <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 2 }}>{explain}</div>}
     </div>
   );
+  const yearBit = (group, other, older) => {
+    if (!group?.yearAvg) return "";
+    const year = Math.round(group.yearAvg);
+    const knowsAge = other?.yearAvg && (older ? group.yearAvg < other.yearAvg - 0.4 : group.yearAvg > other.yearAvg + 0.4);
+    if (knowsAge) return ` In these listings they are ${older ? "older" : "newer"} models, averaging ${year}.`;
+    return ` These listings average the ${year} model year.`;
+  };
   let body;
   if (used && cutoff && (lower || higher)) {
+    const lowExplain = `Higher-mileage listings, ${milesLabel(cutoff)} miles or more.` + yearBit(higher, lower, true);
+    const highExplain = `Lower-mileage listings, under ${milesLabel(cutoff)} miles.` + yearBit(lower, higher, false);
     body = (
       <>
-        {lower && row(`Lower mileage · under ${milesLabel(cutoff)} miles`, lower)}
-        {higher && row(`Higher mileage · ${milesLabel(cutoff)} miles or more`, higher)}
+        {higher && row("Lower average price", higher, lowExplain)}
+        {typical?.average && row("Middle average price", typical, "Typical for this used car — the average asking price across these current listings.")}
+        {lower && row("Higher average price", lower, highExplain)}
         {live?.mileageNote && <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>{live.mileageNote}</div>}
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Averages of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
@@ -1051,7 +1062,7 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
   } else if (!used && typical?.average) {
     body = (
       <>
-        {row("Typical new price", typical)}
+        {row("Typical new price", typical, "Average asking price of current new listings.")}
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Average of current asking prices from auto.dev{car.fitYears ? ". " + car.fitYears + " models fit your budget" : ""}.
         </div>

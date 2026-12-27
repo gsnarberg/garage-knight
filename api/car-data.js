@@ -149,9 +149,14 @@ function mileageSplit(rows) {
   const cutoff = Math.max(5000, Math.round(median(miles) / 5000) * 5000);
   const lower = withMiles.filter((r) => r.miles < cutoff);
   const higher = withMiles.filter((r) => r.miles >= cutoff);
-  const group = (list, side) => {
-    if (list.length >= MIN_SAMPLE) return { average: average(list.map((r) => r.price)), count: list.length };
-    return null;
+  const group = (list) => {
+    if (list.length < MIN_SAMPLE) return null;
+    const years = list.map((r) => r.year).filter((y) => typeof y === "number" && y >= 1990 && y <= 2035);
+    const out = { average: average(list.map((r) => r.price)), count: list.length };
+    // Year is included only when the listings actually carry it, so the card
+    // never guesses that a mileage group is older or newer.
+    if (years.length >= MIN_SAMPLE) out.yearAvg = Math.round((years.reduce((s, y) => s + y, 0) / years.length) * 10) / 10;
+    return out;
   };
   const lowerMileage = group(lower);
   const higherMileage = group(higher);
