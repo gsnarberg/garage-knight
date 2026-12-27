@@ -24,7 +24,9 @@ function cleanImageUrl(raw) {
   };
   walk(raw);
   for (const value of found) {
-    const url = value.trim();
+    let url = value.trim();
+    if (url.startsWith("//")) url = "https:" + url;
+    else if (/^http:\/\//i.test(url)) url = "https://" + url.slice(7);
     if (!/^https:\/\//i.test(url)) continue;
     try {
       const u = new URL(url);
@@ -110,6 +112,28 @@ function priceParams(make, model, year, lo, hi, sort, condition) {
   if (sort) p.set("sort", sort);
   p.set("limit", "20");
   return p;
+}
+
+// auto.dev matches the whole model name. "Ioniq 5" and "Ioniq5" are both tried,
+// and a year range is dropped only if the tighter search finds nothing.
+function modelAliases(model) {
+  const aliases = [model];
+  const compact = model.replace(/\s+/g, "");
+  if (!aliases.includes(compact)) aliases.push(compact);
+  const spaced = model.replace(/([A-Za-z])(\d)/g, "$1 $2").replace(/\s+/g, " ").trim();
+  if (!aliases.includes(spaced)) aliases.push(spaced);
+  return aliases;
+}
+
+async function fetchFirstHit(key, make, model, year, build) {
+  const years = year ? [year, ""] : [""];
+  for (const y of years) {
+    for (const m of modelAliases(model)) {
+      const rows = await fetchListings(key, build(m, y));
+      if (rows.length) return { rows, model: m, year: y };
+    }
+  }
+  return { rows: [], model, year: year || "" };
 }
 
 const median = (arr) => arr[Math.floor(arr.length / 2)];
@@ -228,12 +252,25 @@ async function findListings(req, res, key, make, model, year) {
   p.set("retailListing.price", `${HARD_MIN}-${HARD_MAX}`);
   const band = condition === "used" ? milesFilter(choice, cutoff) : null;
   if (band) p.set("retailListing.miles", band);
+  const zip = String(req.query.zip || "").trim();
+  const distance = Number(req.query.distance);
+  if (/^\d{5}$/.test(zip) && [25, 50, 100, 250].includes(distance)) {
+    p.set("zip", zip);
+    p.set("distance", String(distance));
+  }
   p.set("select", "vehicle.vin,vehicle.year,retailListing.price,retailListing.miles,retailListing.used,retailListing.dealer,retailListing.city,retailListing.state,retailListing.vdp");
   p.set("sort", "price.asc");
   p.set("limit", String(FIND_LIMIT));
 
   try {
-    const rows = dedupe(await fetchListings(key, p)).filter((r) => {
+    const hit = await fetchFirstHit(key, make, model, year, (m, y) => {
+      const next = new URLSearchParams(p);
+      next.set("vehicle.model", m);
+      if (y) next.set("vehicle.year", y);
+      else next.delete("vehicle.year");
+      return next;
+    });
+    const rows = dedupe(hit.rows).filter((r) => {
       if (typeof r.price !== "number" || r.price < HARD_MIN || r.price > HARD_MAX) return false;
       if (condition === "used" && r.used === false) return false;
       if (condition === "new" && r.used === true) return false;
@@ -265,8 +302,9 @@ async function findListings(req, res, key, make, model, year) {
 
 export default async function handler(req, res) {
   const make = String(req.query.make || "").trim();
-  const model = String(req.query.model || "").trim();
-  const year = String(req.query.year || "").trim();
+  let model = String(req.query.model || "").trim();
+  let year = String(req.query.year || "").trim();
+  if (year && !/^(\d+(,\d+)*|\d+-(\d+)?|-\d+)$/.test(year)) year = "";
   const condition = req.query.condition === "new" ? "new" : req.query.condition === "used" ? "used" : "";
 
   if (!make || !model) {
@@ -286,7 +324,10 @@ export default async function handler(req, res) {
   }
 
   try {
-    const anchor = dedupe(await fetchListings(key, priceParams(make, model, year, HARD_MIN, HARD_MAX, null, condition)));
+    const resolved = await fetchFirstHit(key, make, model, year, (m, y) => priceParams(make, m, y, HARD_MIN, HARD_MAX, null, condition));
+    const anchor = dedupe(resolved.rows);
+    model = resolved.model;
+    year = resolved.year;
     const anchorPrices = anchor.map((r) => r.price).filter((n) => typeof n === "number").sort((a, b) => a - b);
     if (anchorPrices.length < MIN_SAMPLE) {
       const mid = anchorPrices.length ? median(anchorPrices) : null;
@@ -300,13 +341,19 @@ export default async function handler(req, res) {
     const lo = Math.max(HARD_MIN, mid * 0.4);
     const hi = Math.min(HARD_MAX, mid * 2.5);
 
-    const [lows, highs] = await Promise.all([
-      fetchListings(key, priceParams(make, model, year, lo, hi, "price.asc", condition)),
-      fetchListings(key, priceParams(make, model, year, lo, hi, "price.desc", condition)),
+    // Recent listings inside the price band are the middle-of-market sample.
+    // Mileage-sorted calls only fill in the low-mile and high-mile ends, so the
+    // typical average is not pulled toward the cheapest or priciest cars.
+    const [market, lowMiles, highMiles] = await Promise.all([
+      fetchListings(key, priceParams(make, model, year, lo, hi, null, condition)),
+      fetchListings(key, priceParams(make, model, year, lo, hi, "miles.asc", condition)),
+      fetchListings(key, priceParams(make, model, year, lo, hi, "miles.desc", condition)),
     ]);
-    const band = dedupe(inBand(anchor.concat(lows, highs), lo, hi, condition));
-    const images = mergeImages(lows.concat(highs), anchor, mid);
-    const prices = band.map((r) => r.price).sort((a, b) => a - b);
+    const marketBand = dedupe(inBand(market, lo, hi, condition));
+    const band = dedupe(inBand(market.concat(lowMiles, highMiles, anchor), lo, hi, condition));
+    const images = mergeImages(marketBand, band, mid);
+    const typicalRows = marketBand.length >= MIN_SAMPLE ? marketBand : band;
+    const prices = typicalRows.map((r) => r.price).sort((a, b) => a - b);
 
     if (prices.length < MIN_SAMPLE) {
       res.status(200).json({
@@ -321,6 +368,7 @@ export default async function handler(req, res) {
       count: prices.length,
       source: "auto.dev",
       typical: { average: average(prices), count: prices.length },
+      sample: marketBand.length >= MIN_SAMPLE ? "recent" : "combined",
       ...images,
     };
     if (condition !== "new") Object.assign(body, mileageSplit(band));

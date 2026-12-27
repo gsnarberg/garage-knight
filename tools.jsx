@@ -1,7 +1,7 @@
 // Deal Decoder + Repair Check. Loaded on demand from App.jsx, so the home page and
 // matchmaker don't download them until someone opens one of these tools.
 import { useState, useMemo } from "react";
-import { C, money, num, cleanNum, Segmented, MathToggle } from "./App.jsx";
+import { C, money, num, cleanNum, Segmented, MathToggle, CheatSheet, LEASE, leaseMonthly } from "./App.jsx";
 
 export function analyzeDeal(inp) {
   const dealType = inp.dealType || "lease";
@@ -82,7 +82,7 @@ export function fairDeal(inp) {
     return { dealType, fairMonthly: 0, fairDown: total, fairTotal: total, term: 0, doc };
   }
   if (dealType === "lease") {
-    const fairMonthly = price * 0.012;      // ~1.2% of MSRP rule of thumb, tax-inclusive
+    const fairMonthly = leaseMonthly(price);
     return { dealType, fairMonthly, fairDown: 0, fairTotal: fairMonthly * term, term };
   }
   // finance
@@ -412,7 +412,7 @@ export function DealDecoder({ onHome, prefill }) {
           <MathToggle>
             <p style={{ margin: "0 0 8px" }}>Our ballpark, not a quote. Your state, credit, and the exact car will move it.</p>
             {dealType === "cash" && <p style={{ margin: 0 }}>We start with the sale price, add about 9% for sales tax and title, and add a $150 paperwork fee (the doc fee). That total is the fair drive-away price.</p>}
-            {dealType === "lease" && <p style={{ margin: 0 }}>We estimate the monthly payment as about 1.2% of the sale price, tax included. MSRP, the maker's suggested sticker price, is often higher than the sale price, so use the price you're actually being charged. Then we multiply by {fair.term} months.</p>}
+            {dealType === "lease" && <p style={{ margin: 0 }}>Same lease estimate as Zero In, and not a quote. We add a {money(LEASE.acquisitionFee)} start-up fee to the sale price, assume the car is still worth about {Math.round(LEASE.residualPct * 100)}% at the end, and use a lease interest rate of about {(LEASE.moneyFactor * 2400).toFixed(1)}% over {LEASE.term} months and {LEASE.milesPerYear.toLocaleString("en-US")} miles a year. Monthly ≈ (price plus fee − ending value) ÷ {LEASE.term} + (price plus fee + ending value) × {LEASE.moneyFactor}. Tax is not included.</p>}
             {dealType === "finance" && <p style={{ margin: 0 }}>We start with the sale price, add about 9% for tax and title and a $150 paperwork fee, then subtract your down payment and any trade-in value above what you still owe. On what's left, we estimate a loan at about 7% APR (the yearly interest rate) over {fair.term} months.</p>}
           </MathToggle>
         </div>
@@ -430,6 +430,8 @@ export function DealDecoder({ onHome, prefill }) {
           </div>
         </div>
       ))}
+
+      <CheatSheet carName={prefill?.carName || (example ? "Honda CR-V" : "This deal")} shopDesc="" pay={dealType === "cash" ? "cash" : dealType === "lease" ? "lease" : "finance"} price={num(price)} lease={dealType === "lease"} />
 
       <NextSteps title="Before you sign" copyLabel="Copy my questions for the dealer" items={[
         "Ask for the out-the-door price in writing — the total to drive away, with every fee listed.",

@@ -611,7 +611,11 @@ const SHAPES = {
   truck: "M8 34h6c0-7 3-11 9-12l10-11c2-2 5-3 9-3h14v15h50c3 0 5 2 5 5v6h-6",
 };
 function httpsPhoto(url) {
-  return typeof url === "string" && /^https:\/\//i.test(url.trim()) ? url.trim() : "";
+  if (typeof url !== "string") return "";
+  let clean = url.trim();
+  if (clean.startsWith("//")) clean = "https:" + clean;
+  else if (/^http:\/\//i.test(clean)) clean = "https://" + clean.slice(7);
+  return /^https:\/\//i.test(clean) ? clean : "";
 }
 function CarPhoto({ name, body, year, mm, imageUrl, imageUrls }) {
   // A configured imagin key takes precedence. Otherwise walk the dealer photo, then
@@ -672,13 +676,21 @@ function monthlyPayment(principal) {
   const r = 0.075 / 12, n = 72;
   return Math.round((principal * r / (1 - Math.pow(1 + r, -n))) / 5) * 5;
 }
+// Lease estimate. These defaults are labeled estimates, not a dealer quote.
+const LEASE = { term: 36, residualPct: 0.55, moneyFactor: 0.0025, acquisitionFee: 695, milesPerYear: 12000 };
+function leaseMonthly(price) {
+  const cap = price + LEASE.acquisitionFee;
+  const residual = price * LEASE.residualPct;
+  const monthly = (cap - residual) / LEASE.term + (cap + residual) * LEASE.moneyFactor;
+  return Math.round(monthly / 5) * 5;
+}
 const k$ = (n) => "$" + Math.round(n / 1000) + "K";
 const totalLabel = (lo, hi) => (k$(lo) === k$(hi) ? "≈" + k$(lo) : k$(lo) + " – " + k$(hi));
 const monthlyLabel = (lo, hi) => `≈$${monthlyPayment(lo)}–$${monthlyPayment(hi)}/mo`;
 const moneyLabel = (n) => "$" + Math.round(n).toLocaleString("en-US");
 const milesLabel = (n) => Math.round(n).toLocaleString("en-US");
 // One typical asking price, and the monthly that goes with it. Never a wide range.
-const onePrice = (n, finance) => finance ? `≈$${monthlyPayment(n)}/mo` : moneyLabel(n);
+const onePrice = (n, finance, lease) => lease ? `≈$${leaseMonthly(n)}/mo` : finance ? `≈$${monthlyPayment(n)}/mo` : moneyLabel(n);
 function listingPrice(live, condition, mileage) {
   if (!live) return null;
   if (condition === "new") return live.typical?.average || null;
@@ -719,10 +731,16 @@ function budgetFit(car, [lo, hi]) {
 // Results are cached for the session so opening Zero In, or expanding a card, doesn't call again.
 const liveCache = new Map();
 const liveInflight = new Map();
+function lookupCar(car) {
+  const named = makeModel(car.name || car._key);
+  // A catalog row with no base model used to skip the lookup entirely, so cars
+  // like a performance version never got a photo. Use the car's own model name.
+  if (car.mm) return [car.mm[0] || named[0], car.mm[2] || named[1]];
+  return named;
+}
 function liveQuery(car, condition) {
   if (!car || !car._key) return "";
-  // Wider-catalog variants (e.g. a performance version) skip the lookup: model-wide listings would mislead.
-  const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
+  const [make, model] = lookupCar(car);
   if (!make || !model) return "";
   const q = new URLSearchParams({ make, model });
   if (car.liveYears) q.set("year", car.liveYears);
@@ -759,7 +777,7 @@ function useLivePrice(car, condition) {
   return live;
 }
 
-function MoreMatch({ car, finance, onZeroIn }) {
+function MoreMatch({ car, finance, lease, onZeroIn }) {
   const [open, setOpen] = useState(false);
   const panelId = "more-" + String(car._key).replace(/[^a-z0-9]+/gi, "-").toLowerCase();
   const price = car.newOrUsed === "used" ? "typical prices" : "typical price";
@@ -783,7 +801,7 @@ function MoreMatch({ car, finance, onZeroIn }) {
       </button>
       {open && (
         <div id={panelId} style={{ marginTop: 8 }}>
-          <CarCard car={car} finance={finance} onZeroIn={onZeroIn} />
+          <CarCard car={car} finance={finance} lease={lease} onZeroIn={onZeroIn} />
         </div>
       )}
     </div>
@@ -869,11 +887,12 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
   const comfMo = num(comfortable), ceilMo = num(ceiling);
   const fmt = (n) => cash ? money(n) : money(n) + "/mo";
   const shopAt = listingPrice(live, condition, mileage);
-  const cmp = shopAt ? (cash ? shopAt : monthlyPayment(shopAt)) : (cash ? tHigh : tMoHigh);
+  const leasePay = answers?.paymentMethod === "lease";
+  const cmp = shopAt ? (cash ? shopAt : leasePay ? leaseMonthly(shopAt) : monthlyPayment(shopAt)) : (cash ? tHigh : leasePay ? leaseMonthly(tHigh) : tMoHigh);
   let budget = null;
   if (comfMo > 0) {
     if (cmp <= comfMo) budget = { level: "green", msg: `That lands comfortably inside your ${fmt(comfMo)} — no stretching needed. Nicely done.` };
-    else if (ceilMo > 0 && cmp <= ceilMo) budget = { level: "gold", msg: `This nudges toward the top of your range (about ${fmt(cmp)} vs your ${fmt(comfMo)} comfort zone). You can — but remember, ${cash ? "every $1,000 you don't spend stays yours." : "every $50/mo you don't spend is roughly $3,600 back in your pocket over a 6-year loan."}` };
+    else if (ceilMo > 0 && cmp <= ceilMo) budget = { level: "gold", msg: `This nudges toward the top of your range (about ${fmt(cmp)} vs your ${fmt(comfMo)} comfort zone). You can — but remember, ${cash ? "every $1,000 you don't spend stays yours." : leasePay ? "every $50/mo you don't spend stays in your pocket over the lease." : "every $50/mo you don't spend is roughly $3,600 back in your pocket over a 6-year loan."}` };
     else budget = { level: "red", msg: `Heads up — this target (about ${fmt(cmp)}) runs past ${ceilMo > 0 ? "even your ceiling" : `your ${fmt(comfMo)} comfort zone`}. Rather than stretch, tune the toggles above to dial it back into your budget.` };
   }
 
@@ -967,7 +986,12 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
       <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 23, lineHeight: 1.3, color: K.text, marginBottom: 14 }}>
         {shopDesc}
       </div>
-      <PriceSummary car={car} live={live} finance={!cash} used={condition !== "new"} mileage={mileage} estimate={Math.round((tLow + tHigh) / 2)} />
+      <PriceSummary car={car} live={live} finance={answers?.paymentMethod === "finance"} lease={answers?.paymentMethod === "lease"} used={condition !== "new"} mileage={mileage} estimate={Math.round((tLow + tHigh) / 2)} />
+      {leasePay && (
+        <div style={{ fontSize: 13, color: K.dim, lineHeight: 1.5, marginTop: 12 }}>
+          This lease payment is an estimate, not a dealer quote. It assumes {LEASE.term} months, {LEASE.milesPerYear.toLocaleString("en-US")} miles a year, $0 down, and that the car is still worth about {Math.round(LEASE.residualPct * 100)}% of the price when you give it back. The lease company's start-up fee, about {moneyLabel(LEASE.acquisitionFee)}, is included in that monthly figure. Tax and the cash due at signing depend on the dealer and your state.
+        </div>
+      )}
     </div>
 
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
@@ -990,17 +1014,29 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
     )}
 
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16, fontSize: 13, lineHeight: 1.55, color: K.dim }}>
-      <strong style={{ color: K.text }}>A simple budget check (optional):</strong> put about 20% down, keep the loan to 3 years, and keep the payment under 8% of your take-home pay. People call this the 20/3/8 rule.
-      <MathToggle>
-        <p style={{ margin: 0 }}>Example: if you take home $4,000 a month, 8% is $320. On a $30,000 car, 20% down is $6,000, leaving $24,000 to borrow. This is a gut-check, not a requirement. Your comfort number still comes first.</p>
-      </MathToggle>
+      {leasePay ? (
+        <>
+          <strong style={{ color: K.text }}>A simple budget check (optional):</strong> keep the lease payment under 8% of your take-home pay, and be careful about cash due at signing. A lease is not a loan, so the usual 20% down and 3-year loan advice does not apply the same way.
+          <MathToggle>
+            <p style={{ margin: 0 }}>Example: if you take home $4,000 a month, 8% is $320. Cash you put down on a lease does not build ownership, because you give the car back. Your comfort number still comes first.</p>
+          </MathToggle>
+        </>
+      ) : (
+        <>
+          <strong style={{ color: K.text }}>A simple budget check (optional):</strong> put about 20% down, keep the loan to 3 years, and keep the payment under 8% of your take-home pay. People call this the 20/3/8 rule.
+          <MathToggle>
+            <p style={{ margin: 0 }}>Example: if you take home $4,000 a month, 8% is $320. On a $30,000 car, 20% down is $6,000, leaving $24,000 to borrow. This is a gut-check, not a requirement. Your comfort number still comes first.</p>
+          </MathToggle>
+        </>
+      )}
     </div>
 
-    <button onClick={() => onNavigate && onNavigate("decoder", { dealType: answers?.paymentMethod || "finance", price: String(listingPrice(live, condition, mileage) || Math.round((tLow + tHigh) / 2)) })} style={{ width: "100%", padding: "15px", borderRadius: 14, cursor: "pointer", background: K.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Found one? Decode the deal →</button>
+    <button onClick={() => onNavigate && onNavigate("decoder", { dealType: answers?.paymentMethod || "finance", price: String(listingPrice(live, condition, mileage) || Math.round((tLow + tHigh) / 2)), carName: name })} style={{ width: "100%", padding: "15px", borderRadius: 14, cursor: "pointer", background: K.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Found one? Decode the deal →</button>
     <button onClick={() => setFindOpen((v) => !v)} aria-expanded={findOpen} style={{ width: "100%", padding: "14px", borderRadius: 14, cursor: "pointer", background: "rgba(207,170,90,0.12)", color: K.gold, border: "1px solid rgba(207,170,90,0.35)", fontSize: 15, fontWeight: 700, marginBottom: 10 }}>
       {findOpen ? "Hide listings" : "Help me find one"}
     </button>
     {findOpen && <ListingFinder car={car} condition={condition === "new" ? "new" : "used"} mileage={condition === "new" ? null : mileage} cutoff={live?.mileageCutoff} dealType={answers?.paymentMethod || "finance"} onNavigate={onNavigate} />}
+    <CheatSheet carName={name} shopDesc={shopDesc} pay={answers?.paymentMethod || "finance"} price={listingPrice(live, condition, mileage) || Math.round((tLow + tHigh) / 2)} lease={leasePay} />
     <button onClick={() => go(-1)} style={{ width: "100%", padding: "14px", borderRadius: 14, cursor: "pointer", background: "transparent", color: K.dim, border: `1px solid ${K.line}`, fontSize: 14, fontWeight: 600 }}>‹ Back a step</button>
 
     <div style={{ fontSize: 12.5, color: K.faint, lineHeight: 1.5, marginTop: 16, textAlign: "center" }}>
@@ -1023,6 +1059,7 @@ const Section = ({ label, color, bg, children }) => (
   </div>
 );
 
+export { CheatSheet, LEASE, leaseMonthly };
 export function MathToggle({ children }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -1055,7 +1092,18 @@ function plainSpeak(text) {
     .replace(/\bturbo\b/gi, "turbo (a booster that adds engine power)");
 }
 
-function PriceSummary({ car, live, finance, used, mileage, estimate }) {
+function LeaseMath({ price }) {
+  const apr = (LEASE.moneyFactor * 2400).toFixed(1);
+  return (
+    <div>
+      <p style={{ margin: "0 0 8px" }}>A lease payment has two parts. Depreciation is the value the car is expected to lose while you have it, divided across the months. The rent charge is the lease's interest, written as a money factor.</p>
+      <p style={{ margin: "0 0 8px" }}>Our estimates, not a quote: {LEASE.term} months, {LEASE.milesPerYear.toLocaleString("en-US")} miles a year, the car still worth about {Math.round(LEASE.residualPct * 100)}% of the price at the end (the residual), a money factor of {LEASE.moneyFactor} (about {apr}% interest), and a {moneyLabel(LEASE.acquisitionFee)} acquisition fee the lease company charges to start the lease. Tax and the amount due at signing vary by dealer and state.</p>
+      {price ? <p style={{ margin: 0 }}>For a {moneyLabel(price)} price: amount financed for the lease is {moneyLabel(price + LEASE.acquisitionFee)}. Estimated value at the end is {moneyLabel(price * LEASE.residualPct)}. Monthly ≈ (amount financed − ending value) ÷ {LEASE.term} + (amount financed + ending value) × {LEASE.moneyFactor}.</p> : null}
+    </div>
+  );
+}
+
+function PriceSummary({ car, live, finance, lease, used, mileage, estimate }) {
   const cutoff = live?.mileageCutoff;
   const lower = live?.lowerMileage;
   const higher = live?.higherMileage;
@@ -1065,8 +1113,8 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline" }}>
         <span style={{ fontSize: 13.5, fontWeight: 650, color: C.text, lineHeight: 1.35 }}>{label}</span>
         <span style={{ textAlign: "right", flexShrink: 0 }}>
-          <span style={{ display: "block", fontSize: 18, fontWeight: 650, color: C.text }}>{onePrice(group.average, finance)}</span>
-          {finance && <span style={{ display: "block", fontSize: 12.5, color: C.faint }}>{moneyLabel(group.average)} total</span>}
+          <span style={{ display: "block", fontSize: 18, fontWeight: 650, color: C.text }}>{onePrice(group.average, finance, lease)}</span>
+          {(finance || lease) && <span style={{ display: "block", fontSize: 12.5, color: C.faint }}>{moneyLabel(group.average)} price</span>}
         </span>
       </div>
       {explain && <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 2 }}>{explain}</div>}
@@ -1094,10 +1142,11 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         </div>
         <MathToggle>
           {higher && <p style={{ margin: "0 0 8px" }}>Lower average: we averaged {higher.count} current asking prices for listings at or above {milesLabel(cutoff)} miles{higher.yearAvg ? ", whose model years average " + Math.round(higher.yearAvg) : ""}.</p>}
-          {typical?.average && <p style={{ margin: "0 0 8px" }}>Middle average: we averaged {typical.count} current asking prices for this used car, across both mileage groups.</p>}
+          {typical?.average && <p style={{ margin: "0 0 8px" }}>Middle average: we averaged {typical.count} recently updated asking prices inside the normal price range for this car. That keeps the typical price from being pulled toward only the cheapest or only the most expensive listings.</p>}
           {lower && <p style={{ margin: "0 0 8px" }}>Higher average: we averaged {lower.count} current asking prices for listings under {milesLabel(cutoff)} miles{lower.yearAvg ? ", whose model years average " + Math.round(lower.yearAvg) : ""}.</p>}
-          <p style={{ margin: "0 0 8px" }}>The cutoff is the middle mileage of those listings, rounded to the nearest 5,000 miles. Source: auto.dev dealer listings. These are averages, not a quote.</p>
+          <p style={{ margin: "0 0 8px" }}>The cutoff is the middle mileage of those listings, rounded to the nearest 5,000 miles. The typical average uses recently updated listings inside the price band, not the cheapest or priciest cars. Extra searches sorted by mileage fill in the lower-mile and higher-mile groups. Source: auto.dev dealer listings. These are averages, not a quote.</p>
           {finance && <p style={{ margin: 0 }}>Each monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+          {lease && <LeaseMath />}
         </MathToggle>
       </>
     );
@@ -1111,6 +1160,7 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <MathToggle>
           <p style={{ margin: "0 0 8px" }}>We averaged {typical.count} current asking prices for new listings of this car. Source: auto.dev. This is an average, not a quote.</p>
           {finance && <p style={{ margin: 0 }}>The monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+          {lease && <LeaseMath />}
         </MathToggle>
       </>
     );
@@ -1124,6 +1174,7 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <MathToggle>
           <p style={{ margin: "0 0 8px" }}>We averaged {typical.count} current asking prices from auto.dev. This is an average, not a quote.</p>
           {finance && <p style={{ margin: 0 }}>The monthly figure assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. That is our estimate, not a lender's offer.</p>}
+          {lease && <LeaseMath />}
         </MathToggle>
       </>
     );
@@ -1134,8 +1185,9 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
         <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>
           Our estimate{car.fitYears ? " for " + car.fitYears : ""}, for the years that fit your budget. Current listing averages aren't in yet.
         </div>
-        {finance && <MathToggle>
-          <p style={{ margin: 0 }}>This monthly figure starts from our price estimate of {moneyLabel(estimate)}, then assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. It is not a lender's offer.</p>
+        {(finance || lease) && <MathToggle>
+          {finance && <p style={{ margin: 0 }}>This monthly figure starts from our price estimate of {moneyLabel(estimate)}, then assumes a 7.5% yearly interest rate, 72 payments, and $0 down, rounded to the nearest $5. It is not a lender's offer.</p>}
+          {lease && <LeaseMath price={estimate} />}
         </MathToggle>}
       </>
     );
@@ -1143,15 +1195,69 @@ function PriceSummary({ car, live, finance, used, mileage, estimate }) {
   return <div>{body}</div>;
 }
 
+function cheatText({ carName, shopDesc, pay, price, lease }) {
+  const target = lease
+    ? `Lease target: about ${moneyLabel(leaseMonthly(price))} a month. That estimate assumes ${LEASE.term} months, ${LEASE.milesPerYear.toLocaleString("en-US")} miles a year, and that the car is still worth about ${Math.round(LEASE.residualPct * 100)}% at the end. Ask for the selling price, the ending value, the lease interest rate, the miles allowed, and every fee in writing.`
+    : pay === "cash"
+      ? `Target price: about ${moneyLabel(price)}. Ask for the out-the-door price in writing. That is the total to drive away, with every fee included.`
+      : `Target price: about ${moneyLabel(price)}. Ask for the out-the-door price in writing — the total to drive away, with every fee included — then compare the loan separately.`;
+  return [
+    "Garage Knight — take this to the dealer",
+    carName,
+    ...(shopDesc ? [shopDesc] : []),
+    target,
+    "",
+    "Push back on:",
+    "- Paint or fabric protection you did not ask for",
+    "- VIN etching or nitrogen in the tires",
+    "- A paperwork fee that is much higher than a normal doc fee",
+    "- Add-ons already included in the monthly payment without being listed",
+    "",
+    "Ask:",
+    "1. What is the selling price of the car, before fees?",
+    "2. What is the out-the-door price — the total to drive away — with every fee listed?",
+    lease ? "3. What ending value, lease interest rate, length, and yearly miles is this payment based on?" : "3. What interest rate and loan length is this payment based on?",
+    "4. Which fees can be removed?",
+    "5. Can I take the written offer and think it over?",
+  ].filter((line, i, all) => line !== "" || all[i - 1] !== "").join("\n");
+}
+
+function CheatSheet({ carName, shopDesc, pay, price, lease }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const text = cheatText({ carName, shopDesc, pay, price, lease });
+  const copy = () => navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {});
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} style={{ width: "100%", minHeight: 44, padding: "12px 14px", borderRadius: 14, cursor: "pointer", background: "transparent", color: C.gold, border: `1px solid ${C.line}`, fontSize: 15, fontWeight: 700 }}>
+        {open ? "Hide dealer cheat sheet" : "Take to the Dealer"}
+      </button>
+      {open && (
+        <div className="cheat-sheet" style={{ marginTop: 10, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14, background: "rgba(255,255,255,0.02)" }}>
+          <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: 13.5, lineHeight: 1.5, color: C.text, margin: "0 0 10px" }}>{text}</pre>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" onClick={copy} style={{ minHeight: 44, padding: "10px 14px", borderRadius: 12, cursor: "pointer", background: C.gold, color: "#1b1915", border: "none", fontWeight: 700 }}>{copied ? "Copied" : "Copy cheat sheet"}</button>
+            <button type="button" onClick={() => window.print()} style={{ minHeight: 44, padding: "10px 14px", borderRadius: 12, cursor: "pointer", background: "transparent", color: C.gold, border: `1px solid ${C.line}`, fontWeight: 700 }}>Print</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }) {
   const [state, setState] = useState({ status: "loading", listings: [] });
+  const [zip, setZip] = useState("");
+  const [radius, setRadius] = useState("nationwide");
+  const zipOk = /^\d{5}$/.test(zip);
   useEffect(() => {
-    const [make, model] = car.mm ? [car.mm[0], car.mm[2]] : makeModel(car._key);
+    const [make, model] = lookupCar(car);
     if (!make || !model) { setState({ status: "empty", listings: [] }); return; }
     const q = new URLSearchParams({ make, model, view: "listings", condition });
     if (car.liveYears) q.set("year", car.liveYears);
     if (condition === "used" && mileage) q.set("miles", mileage);
     if (condition === "used" && cutoff) q.set("cutoff", String(cutoff));
+    if (zipOk && radius !== "nationwide") { q.set("zip", zip); q.set("distance", radius); }
     let alive = true;
     setState({ status: "loading", listings: [] });
     fetch(`/api/car-data?${q.toString()}`)
@@ -1163,7 +1269,7 @@ function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }
       })
       .catch(() => { if (alive) setState({ status: "error", listings: [] }); });
     return () => { alive = false; };
-  }, [car._key, car.liveYears, condition, mileage, cutoff]);
+  }, [car._key, car.liveYears, condition, mileage, cutoff, zipOk, zip, radius]);
 
   const band = condition !== "used" ? "new"
     : mileage === "low" ? "lower-mileage"
@@ -1175,9 +1281,42 @@ function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }
         {condition === "new" ? "New" : "Used"} {car.name} listings for sale right now{condition === "used" ? `, ${band}` : ""}. Asking prices from dealers, via auto.dev.
         {condition === "used" && !cutoff ? " The mileage split isn't ready yet, so this list isn't limited by miles." : ""}
       </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
+        <label style={{ fontSize: 12.5, color: C.faint }}>
+          ZIP code, optional
+          <input inputMode="numeric" value={zip} maxLength={5} onChange={(e) => setZip(e.target.value.replace(/\D/g, "").slice(0, 5))}
+            placeholder="e.g. 78701" aria-label="ZIP code"
+            style={{ display: "block", width: "100%", marginTop: 4, minHeight: 44, padding: "10px 12px", borderRadius: 10, background: "rgba(255,255,255,0.04)", border: `1.5px solid ${C.line}`, color: C.text, fontSize: 16, boxSizing: "border-box" }} />
+        </label>
+        <label style={{ fontSize: 12.5, color: C.faint }}>
+          How far to look
+          <select value={radius} onChange={(e) => setRadius(e.target.value)} aria-label="Search distance" disabled={!zipOk}
+            style={{ display: "block", width: "100%", marginTop: 4, minHeight: 44, padding: "10px 12px", borderRadius: 10, background: "#1b1915", border: `1.5px solid ${C.line}`, color: C.text, fontSize: 16, boxSizing: "border-box" }}>
+            <option value="nationwide">Nationwide</option>
+            <option value="25">25 miles</option>
+            <option value="50">50 miles</option>
+            <option value="100">100 miles</option>
+            <option value="250">250 miles</option>
+          </select>
+        </label>
+      </div>
+      {zip && !zipOk && <div style={{ fontSize: 13, color: C.faint, marginBottom: 8 }}>Enter a 5-digit ZIP code to search nearby. Until then, the search stays nationwide.</div>}
       {state.status === "loading" && <div style={{ fontSize: 14, color: C.faint, padding: "8px 0 14px" }}>Looking up cars for sale…</div>}
       {state.status === "error" && <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "4px 0 14px" }}>We couldn't load listings just now. Try again in a moment, or decode a deal you already found.</div>}
-      {state.status === "empty" && <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "4px 0 14px" }}>No matching listings turned up for this car and mileage choice. Try a different mileage, or check back later.</div>}
+      {state.status === "empty" && <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "4px 0 10px" }}>
+        {zipOk && radius !== "nationwide"
+          ? `No matching listings within ${radius} miles of ${zip}. You can widen the search or look nationwide.`
+          : "No matching listings turned up for this car and mileage choice. Try a different mileage, or check back later."}
+      </div>}
+      {state.status === "ready" && state.listings.length < 3 && zipOk && radius !== "nationwide" && (
+        <div style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5, marginBottom: 8 }}>Only {state.listings.length} listing{state.listings.length === 1 ? "" : "s"} within {radius} miles. Widen the search if you want more choices.</div>
+      )}
+      {zipOk && radius !== "nationwide" && (state.status === "empty" || (state.status === "ready" && state.listings.length < 3)) && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          {radius !== "250" && <button type="button" onClick={() => setRadius(radius === "25" ? "50" : radius === "50" ? "100" : "250")} style={{ minHeight: 44, padding: "10px 14px", borderRadius: 12, cursor: "pointer", background: "rgba(207,170,90,0.12)", color: C.gold, border: "1px solid rgba(207,170,90,0.35)", fontWeight: 650 }}>Search farther</button>}
+          <button type="button" onClick={() => setRadius("nationwide")} style={{ minHeight: 44, padding: "10px 14px", borderRadius: 12, cursor: "pointer", background: "transparent", color: C.gold, border: `1px solid ${C.line}`, fontWeight: 650 }}>Search nationwide</button>
+        </div>
+      )}
       {state.status === "ready" && state.listings.map((item, i) => {
         const where = [item.city, item.state].filter(Boolean).join(", ");
         return (
@@ -1190,8 +1329,8 @@ function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }
               {[item.dealer, where].filter(Boolean).join(" · ") || "Dealer details weren't listed"}
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, fontWeight: 650, color: C.gold }}>View listing</a>}
-              <button type="button" onClick={() => onNavigate && onNavigate("decoder", { dealType, price: String(item.price) })} style={{ background: "none", border: "none", padding: 0, color: C.gold, fontSize: 13, fontWeight: 650, cursor: "pointer" }}>
+              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, fontWeight: 650, color: C.gold, minHeight: 44, display: "inline-flex", alignItems: "center" }}>View listing</a>}
+              <button type="button" onClick={() => onNavigate && onNavigate("decoder", { dealType, price: String(item.price), carName: car.name })} style={{ background: "none", border: "none", padding: "10px 0", minHeight: 44, color: C.gold, fontSize: 13, fontWeight: 650, cursor: "pointer" }}>
                 Check this price in the Deal Decoder
               </button>
             </div>
@@ -1202,7 +1341,7 @@ function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }
   );
 }
 
-function CarCard({ car, rank, finance, onZeroIn }) {
+function CarCard({ car, rank, finance, lease, onZeroIn }) {
   const ranked = typeof rank === "number";
   const highlight = rank === 0;
   const live = useLivePrice(car);
@@ -1231,7 +1370,7 @@ function CarCard({ car, rank, finance, onZeroIn }) {
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: used ? "#8c8" : C.gold }}>
           {used ? "Used" : "New"}
         </div>
-        <PriceSummary car={car} live={live} finance={finance} used={used} estimate={Math.round((low + high) / 2)} />
+        <PriceSummary car={car} live={live} finance={finance} lease={lease} used={used} estimate={Math.round((low + high) / 2)} />
       </div>
 
       {car.gates?.length > 0 && (
@@ -2174,6 +2313,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
       case "results":
         if (!results) return null;
         const finance = answers.paymentMethod === "finance";
+        const lease = answers.paymentMethod === "lease";
         const leanOptions = [
           { kind: "sport", label: "More driver-focused", icon: "🏎️" },
           { kind: "comfort", label: "More comfort & calm", icon: "☁️" },
@@ -2204,13 +2344,13 @@ function CarMatchmaker({ onHome, onNavigate }) {
             </div>
           )}
 
-          {results.cars.map((car, i) => <CarCard key={car._key} car={car} rank={i} finance={finance} onZeroIn={openZeroIn} />)}
+          {results.cars.map((car, i) => <CarCard key={car._key} car={car} rank={i} finance={finance} lease={lease} onZeroIn={openZeroIn} />)}
 
           {results.more && results.more.length > 0 && (
             <div style={{ marginTop: 30 }}>
               <div style={{ fontSize: 12, letterSpacing: 2, fontWeight: 700, color: "rgba(237,232,220,0.62)", marginBottom: 12 }}>A FEW MORE THAT FIT</div>
               {results.more.map((car) => (
-                <MoreMatch key={car._key} car={car} finance={finance} onZeroIn={openZeroIn} />
+                <MoreMatch key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} />
               ))}
             </div>
           )}
@@ -2249,7 +2389,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
                 marginBottom: 16, textAlign: "center" }}>
                 {batch.label}
               </div>
-              {batch.cars.map((car) => <CarCard key={car._key} car={car} finance={finance} onZeroIn={openZeroIn} />)}
+              {batch.cars.map((car) => <CarCard key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} />)}
             </div>
           ))}
 
