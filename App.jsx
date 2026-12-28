@@ -73,6 +73,7 @@ export function expandCar([mi, model, fam, base, y0, y1, body, seats, pw, flags,
     drive: CODES[drive], aesthetic: split(aes), cabin: split(cabin), luxury: !!(flags & 4), awd: !!(flags & 1), manual: !!(flags & 2),
     reliability: LEVEL[r[0]], techComplexity: LEVEL[r[1]], depreciation: LEVEL[r[2]], efficiency: LEVEL[r[3]], uniqueness: LEVEL[r[4]],
     power: [{ g: "gas", h: "hybrid", e: "ev" }[pw]],
+    mpg: mpg || null, range: range || null,
     visceral: (pw === "e" ? "Government efficiency rating: up to " + mpg + " MPGe (miles per gallon equivalent — how far it goes on electricity, compared with gas)" + (range ? ", with up to about " + range + " miles of range" : "") : "Government fuel rating: up to " + mpg + " MPG (miles per gallon), combined city and highway")
       + (flags & 1 ? ". Offered with all-wheel or four-wheel drive, so power can go to all four wheels" : "") + (flags & 2 ? ". Offered with a manual, so you shift the gears yourself" : "") + ".",
     watchOut: "We haven't written a hands-on review of this " + kind + " yet. The fuel numbers are official government ratings; the price and ratings are our estimates. Look up the exact year's recalls and reliability record before you commit.",
@@ -181,6 +182,62 @@ export function selectTopThree(pool, answers) {
 const HYBRID_CAPABLE = ["Lexus ES", "Toyota Camry", "Honda Accord", "Jeep Wrangler",
   "Volvo XC90", "Lexus RX", "Toyota Land Cruiser", "Hyundai Santa Fe", "Honda CR-V", "BMW 3 Series", "Ford Maverick",
   "Toyota Sienna", "Chrysler Pacifica", "Toyota Corolla", "Hyundai Elantra", "Toyota Highlander"];
+// Running-cost defaults. Fuel and electricity prices are U.S. averages from the
+// Energy Information Administration, labeled with their dates. Miles match the
+// 15,000-mile year the EPA uses for its own annual fuel-cost figure.
+const RUN = {
+  milesPerYear: 15000,
+  gasPrice: 3.324,
+  gasAsOf: "the week of December 21, 2026",
+  kwhPrice: 0.1864,
+  kwhAsOf: "October 2026",
+  kwhPerGallon: 33.7,
+};
+function spacedName(name) {
+  return String(name || "").replace(/([A-Za-z])(\d)/g, "$1 $2");
+}
+function epaRating(car) {
+  if (car?.mpg) return { mpg: car.mpg, range: car.range || null, electric: (car.power || []).includes("ev"), sourceName: car.name };
+  const want = [car?.name, spacedName(car?.name)].filter(Boolean);
+  const hit = ALL_CARS.find((c) => c.gen && c.mpg && want.includes(c.name));
+  if (!hit) return null;
+  return { mpg: hit.mpg, range: hit.range || null, electric: (hit.power || []).includes("ev"), sourceName: hit.name };
+}
+function runningCost(car) {
+  const epa = epaRating(car);
+  if (!epa?.mpg) return null;
+  const milesPerMonth = RUN.milesPerYear / 12;
+  const monthly = epa.electric
+    ? (milesPerMonth / epa.mpg) * RUN.kwhPerGallon * RUN.kwhPrice
+    : (milesPerMonth / epa.mpg) * RUN.gasPrice;
+  return { ...epa, monthly: Math.round(monthly), milesPerMonth };
+}
+function upkeepNote(reliability) {
+  if (reliability === "high") return "Our upkeep rating: usually lower maintenance. This is a rating, not a repair bill.";
+  if (reliability === "low") return "Our upkeep rating: often higher maintenance. This is a rating, not a repair bill.";
+  if (reliability === "mid") return "Our upkeep rating: typical maintenance. This is a rating, not a repair bill.";
+  return "We don't have an upkeep rating for this car.";
+}
+function readShare() {
+  const p = new URLSearchParams(location.search);
+  const cars = (p.get("shortlist") || "").split("|").map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  if (cars.length < 2) return null;
+  const pay = ["finance", "lease", "cash"].includes(p.get("pay")) ? p.get("pay") : "finance";
+  const cond = p.get("cond") === "new" ? "new" : "used";
+  return { cars, pay, cond };
+}
+function shareLink(names, pay, cond) {
+  const u = new URL(location.href);
+  u.searchParams.set("shortlist", names.join("|"));
+  u.searchParams.set("pay", pay);
+  u.searchParams.set("cond", cond);
+  return u.toString();
+}
+function findNamedCar(name) {
+  const want = [name, spacedName(name)];
+  return ALL_CARS.find((c) => want.includes(c.name)) || null;
+}
+
 function carPowertrains(car) {
   if (car.power) return car.power;
   if (HYBRID_CAPABLE.some(n => car.name.startsWith(n))) return ["gas", "hybrid"];
@@ -777,7 +834,7 @@ function useLivePrice(car, condition) {
   return live;
 }
 
-function MoreMatch({ car, finance, lease, onZeroIn }) {
+function MoreMatch({ car, finance, lease, onZeroIn, picked, onPick }) {
   const [open, setOpen] = useState(false);
   const panelId = "more-" + String(car._key).replace(/[^a-z0-9]+/gi, "-").toLowerCase();
   const price = car.newOrUsed === "used" ? "typical prices" : "typical price";
@@ -799,9 +856,16 @@ function MoreMatch({ car, finance, lease, onZeroIn }) {
           </svg>
         </span>
       </button>
+      {onPick && (
+        <button type="button" onClick={() => onPick(car)} aria-pressed={!!picked} style={{
+          width: "100%", marginTop: 6, minHeight: 44, padding: "10px 12px", borderRadius: 12, cursor: "pointer",
+          background: picked ? "rgba(207,170,90,0.16)" : "transparent", color: C.gold,
+          border: `1px solid ${picked ? "rgba(207,170,90,0.45)" : C.line}`, fontSize: 13.5, fontWeight: 700,
+        }}>{picked ? "Added to compare" : "Add to compare"}</button>
+      )}
       {open && (
         <div id={panelId} style={{ marginTop: 8 }}>
-          <CarCard car={car} finance={finance} lease={lease} onZeroIn={onZeroIn} />
+          <CarCard car={car} finance={finance} lease={lease} onZeroIn={onZeroIn} picked={picked} onPick={onPick} />
         </div>
       )}
     </div>
@@ -993,6 +1057,8 @@ function ZeroIn({ car, answers, onBack, onNavigate }) {
         </div>
       )}
     </div>
+
+    <RunningCost car={car} />
 
     <div style={{ border: `1px solid ${K.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
       <div style={{ fontSize: 12, letterSpacing: 1.5, fontWeight: 700, color: K.gold, marginBottom: 4 }}>TUNE YOUR TARGET</div>
@@ -1195,7 +1261,7 @@ function PriceSummary({ car, live, finance, lease, used, mileage, estimate }) {
   return <div>{body}</div>;
 }
 
-function cheatText({ carName, shopDesc, pay, price, lease }) {
+function cheatText({ carName, shopDesc, pay, price, lease, extras }) {
   const target = lease
     ? `Lease target: about ${moneyLabel(leaseMonthly(price))} a month. That estimate assumes ${LEASE.term} months, ${LEASE.milesPerYear.toLocaleString("en-US")} miles a year, and that the car is still worth about ${Math.round(LEASE.residualPct * 100)}% at the end. Ask for the selling price, the ending value, the lease interest rate, the miles allowed, and every fee in writing.`
     : pay === "cash"
@@ -1212,6 +1278,7 @@ function cheatText({ carName, shopDesc, pay, price, lease }) {
     "- VIN etching or nitrogen in the tires",
     "- A paperwork fee that is much higher than a normal doc fee",
     "- Add-ons already included in the monthly payment without being listed",
+    ...(extras || []).map((line) => "- " + line),
     "",
     "Ask:",
     "1. What is the selling price of the car, before fees?",
@@ -1222,10 +1289,10 @@ function cheatText({ carName, shopDesc, pay, price, lease }) {
   ].filter((line, i, all) => line !== "" || all[i - 1] !== "").join("\n");
 }
 
-function CheatSheet({ carName, shopDesc, pay, price, lease }) {
+function CheatSheet({ carName, shopDesc, pay, price, lease, extras }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const text = cheatText({ carName, shopDesc, pay, price, lease });
+  const text = cheatText({ carName, shopDesc, pay, price, lease, extras });
   const copy = () => navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {});
   return (
     <div style={{ marginBottom: 10 }}>
@@ -1341,7 +1408,47 @@ function ListingFinder({ car, condition, mileage, cutoff, dealType, onNavigate }
   );
 }
 
-function CarCard({ car, rank, finance, lease, onZeroIn }) {
+function RunningCost({ car }) {
+  const cost = runningCost(car);
+  const epa = epaRating(car);
+  return (
+    <div style={{ border: `1px solid ${C.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
+      <div style={{ fontSize: 12, letterSpacing: 1.5, fontWeight: 700, color: C.gold, marginBottom: 8 }}>ESTIMATED MONTHLY RUNNING COST</div>
+      {cost ? (
+        <>
+          <div style={{ fontSize: 22, fontWeight: 650, color: C.text }}>About {moneyLabel(cost.monthly)} a month</div>
+          <div style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5, marginTop: 6 }}>
+            {cost.electric ? "Charging" : "Fuel"} estimate only. It uses the official rating of up to {cost.mpg} {cost.electric ? "MPGe (miles per gallon equivalent)" : "MPG (miles per gallon)"}
+            {cost.sourceName && cost.sourceName !== car.name ? " for the " + cost.sourceName : ""}. A real bill depends on how you drive and local prices.
+          </div>
+        </>
+      ) : (
+        <div style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5 }}>
+          We don't have an official government miles-per-gallon rating for this exact car, so we won't invent a monthly fuel or charging cost.
+          {car.efficiency ? " Our efficiency rating is " + (car.efficiency === "high" ? "thrifty" : car.efficiency === "low" ? "thirsty" : "typical") + "." : ""}
+        </div>
+      )}
+      <div style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5, marginTop: 8 }}>{upkeepNote(car.reliability)}</div>
+      <div style={{ fontSize: 13, color: C.faint, lineHeight: 1.5, marginTop: 6 }}>Insurance is not included. It depends on your location, driving record, and the car, and we don't have a fair number for that.</div>
+      <MathToggle>
+        {cost ? (
+          <p style={{ margin: "0 0 8px" }}>
+            We assume {RUN.milesPerYear.toLocaleString("en-US")} miles a year, the same yearly miles the EPA uses for its fuel-cost figure, which is {Math.round(cost.milesPerMonth).toLocaleString("en-US")} miles a month.
+            {cost.electric
+              ? ` Charging cost ≈ miles ÷ ${cost.mpg} MPGe × ${RUN.kwhPerGallon} kilowatt-hours per gallon-equivalent × $${RUN.kwhPrice.toFixed(4)} per kilowatt-hour. The electricity price is the U.S. residential average for ${RUN.kwhAsOf}, from the Energy Information Administration.`
+              : ` Fuel cost ≈ miles ÷ ${cost.mpg} MPG × $${RUN.gasPrice.toFixed(3)} per gallon. The gas price is the U.S. average for regular gasoline in ${RUN.gasAsOf}, from the Energy Information Administration.`}
+            {" "}The rating is the best official combined rating in our catalog for that model, so a less efficient version can cost more. This is an estimate, not a bill.
+          </p>
+        ) : (
+          <p style={{ margin: "0 0 8px" }}>A monthly fuel cost needs an official miles-per-gallon or MPGe rating. This car's write-up does not include one, and we did not find a matching government rating under the same model name.</p>
+        )}
+        <p style={{ margin: 0 }}>Maintenance is shown only as our high, typical, or lower upkeep rating. We do not turn that rating into a made-up dollar amount. {epa ? "" : ""}</p>
+      </MathToggle>
+    </div>
+  );
+}
+
+function CarCard({ car, rank, finance, lease, onZeroIn, picked, onPick }) {
   const ranked = typeof rank === "number";
   const highlight = rank === 0;
   const live = useLivePrice(car);
@@ -1399,6 +1506,13 @@ function CarCard({ car, rank, finance, lease, onZeroIn }) {
         background: highlight ? "linear-gradient(135deg, #cfaa5a, #b8923e)" : "rgba(207,170,90,0.12)",
         color: highlight ? C.bg : C.gold, border: highlight ? "none" : "1px solid rgba(207,170,90,0.35)", fontSize: 15, fontWeight: 700,
       }}>Zero in on this one →</button>
+      {onPick && (
+        <button type="button" onClick={() => onPick(car)} aria-pressed={!!picked} style={{
+          width: "100%", marginTop: 8, minHeight: 44, padding: "12px", borderRadius: 12, cursor: "pointer",
+          background: picked ? "rgba(207,170,90,0.16)" : "transparent", color: C.gold,
+          border: `1px solid ${picked ? "rgba(207,170,90,0.45)" : C.line}`, fontSize: 14, fontWeight: 700,
+        }}>{picked ? "Added to compare" : "Add to compare"}</button>
+      )}
     </article>
   );
 }
@@ -1484,16 +1598,80 @@ const LOADING_IDX = STEPS.findIndex((st) => st.id === "loading");
 const RESULTS_IDX = STEPS.findIndex((st) => st.id === "results");
 const OWNERSHIP_IDX = STEPS.findIndex((st) => st.id === "ownership");
 
-function CarMatchmaker({ onHome, onNavigate }) {
+function CompareColumn({ car, pay, cond, onZeroIn }) {
+  const live = useLivePrice(car, cond);
+  const low = car.fullLow || car.priceLowNum;
+  const high = car.fullHigh || car.priceHighNum;
+  const conditionPrice = cond === "new" ? Math.round(high) : Math.round(low);
+  const price = listingPrice(live, cond, "balanced") || conditionPrice;
+  const payLabel = pay === "cash" ? moneyLabel(price) : pay === "lease" ? "≈$" + leaseMonthly(price) + "/mo" : "≈$" + monthlyPayment(price) + "/mo";
+  const cost = runningCost(car);
+  const epa = epaRating(car);
+  const body = car.body === "suv" ? "SUV" : car.body;
+  return (
+    <div style={{ flex: "0 0 168px", width: 168, border: `1px solid ${C.line}`, borderRadius: 14, padding: 12, background: "rgba(255,255,255,0.02)" }}>
+      <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 20, lineHeight: 1.15, marginBottom: 8 }}>{car.name}</div>
+      <div style={{ fontSize: 12, color: C.faint, marginBottom: 8 }}>{cond === "new" ? "New" : "Used"}</div>
+      <div style={{ fontSize: 16, fontWeight: 700, color: C.text }}>{payLabel}</div>
+      <div style={{ fontSize: 12.5, color: C.faint, marginBottom: 8 }}>{moneyLabel(price)} price{live?.typical ? "" : " · our estimate"}</div>
+      <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.45, marginBottom: 8 }}>{cost ? "About " + moneyLabel(cost.monthly) + "/mo " + (cost.electric ? "charging" : "fuel") : "Fuel cost not available"}</div>
+      <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.45, marginBottom: 8 }}>{car.seats || "?"} seats · {body}{car.awd ? " · all-wheel drive available" : ""}</div>
+      <div style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.4, marginBottom: 8 }}>Cargo space in cubic feet is not in our catalog, so we don't guess it.</div>
+      <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.45, marginBottom: 8 }}>{epa ? "Up to " + epa.mpg + (epa.electric ? " MPGe" : " MPG") : "No official MPG rating"}</div>
+      <div style={{ fontSize: 13, color: C.dim, lineHeight: 1.45, marginBottom: 10 }}>{upkeepNote(car.reliability)}</div>
+      <button type="button" onClick={() => onZeroIn(car)} style={{ width: "100%", minHeight: 44, padding: "10px 8px", borderRadius: 12, cursor: "pointer", background: "rgba(207,170,90,0.12)", color: C.gold, border: "1px solid rgba(207,170,90,0.35)", fontSize: 13, fontWeight: 700 }}>Zero in</button>
+    </div>
+  );
+}
+
+function CompareView({ cars, missing, pay, cond, onPay, onCond, onBack, onZeroIn }) {
+  const [copied, setCopied] = useState(false);
+  const link = shareLink(cars.map((c) => c.name), pay, cond);
+  const copy = () => navigator.clipboard?.writeText(link).then(() => setCopied(true), () => {});
+  return (
+    <div>
+      <button type="button" onClick={onBack} style={{ background: "none", border: "none", color: C.gold, cursor: "pointer", fontSize: 13.5, fontWeight: 600, padding: "10px 0", minHeight: 44 }}>‹ Back to matches</button>
+      <h1 style={{ fontFamily: "'Instrument Serif', serif", fontSize: 32, lineHeight: 1.1, margin: "0 0 8px" }}>Compare your finalists.</h1>
+      <p style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, margin: "0 0 14px" }}>Side by side, using the payment style and new-or-used choice below. Prices are estimates unless a live listing average has loaded.</p>
+      {missing?.length > 0 && <p style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5 }}>We couldn't find {missing.join(", ")} in the car list.</p>}
+      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+        {[["finance", "Loan"], ["lease", "Lease"], ["cash", "Cash"]].map(([v, label]) => (
+          <button key={v} type="button" onClick={() => onPay(v)} aria-pressed={pay === v} style={{ flex: 1, minHeight: 44, borderRadius: 12, cursor: "pointer", fontWeight: 650, background: pay === v ? "rgba(207,170,90,0.16)" : "transparent", color: pay === v ? C.gold : C.dim, border: `1px solid ${pay === v ? C.gold : C.line}` }}>{label}</button>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+        {[["used", "Used"], ["new", "New"]].map(([v, label]) => (
+          <button key={v} type="button" onClick={() => onCond(v)} aria-pressed={cond === v} style={{ flex: 1, minHeight: 44, borderRadius: 12, cursor: "pointer", fontWeight: 650, background: cond === v ? "rgba(207,170,90,0.16)" : "transparent", color: cond === v ? C.gold : C.dim, border: `1px solid ${cond === v ? C.gold : C.line}` }}>{label}</button>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 8, marginBottom: 8 }}>
+        {cars.map((car) => <CompareColumn key={car._key || car.name} car={car} pay={pay} cond={cond} onZeroIn={onZeroIn} />)}
+      </div>
+      {cars.length > 2 && <p style={{ fontSize: 12.5, color: C.faint, margin: "0 0 12px" }}>Swipe sideways to see every car.</p>}
+      <button type="button" onClick={copy} style={{ width: "100%", minHeight: 44, padding: "12px", borderRadius: 14, cursor: "pointer", background: C.gold, color: "#1b1915", border: "none", fontSize: 15, fontWeight: 700 }}>{copied ? "Link copied" : "Share shortlist"}</button>
+      <p style={{ fontSize: 12.5, color: C.faint, lineHeight: 1.45, marginTop: 8 }}>The link opens this same shortlist, with the loan, lease, or cash choice and new or used. Fuel and upkeep notes use the same estimates as Zero In.</p>
+    </div>
+  );
+}
+
+function CarMatchmaker({ onHome, onNavigate, share }) {
   // Progress survives reloads and trips to other screens (per tab, via sessionStorage).
   const [saved] = useState(() => { try { return JSON.parse(sessionStorage.getItem(MM_KEY)) || {}; } catch { return {}; } });
   const [answers, setAnswers] = useState(saved.answers || EMPTY_ANSWERS);
   const [results, setResults] = useState(saved.results || null);
   const [step, setStep] = useState(() => {
+    if (share) return RESULTS_IDX;
     const n = history.state?.step ?? saved.step ?? 0;
     return Math.min(n, saved.results ? RESULTS_IDX : OWNERSHIP_IDX);
   });
   const [zeroInCar, setZeroInCar] = useState(() => history.state?.zero || null);
+  const [picked, setPicked] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(!!share);
+  const [comparePay, setComparePay] = useState(share?.pay || answers.paymentMethod || "finance");
+  const [compareCond, setCompareCond] = useState(share?.cond || "used");
+  const [sharedCars, setSharedCars] = useState([]);
+  const [shareMissing, setShareMissing] = useState([]);
+  const [shareReady, setShareReady] = useState(!share);
   const [extraBatches, setExtraBatches] = useState(saved.extraBatches || []);
   const [loadingMore, setLoadingMore] = useState(null);
   const [showWarranty, setShowWarranty] = useState(false);
@@ -1506,6 +1684,39 @@ function CarMatchmaker({ onHome, onNavigate }) {
     const count = () => setCarCount(ALL_CARS.length);
     loadFeatured().then(count); loadCatalog().then(count);
   }, []);
+  useEffect(() => {
+    if (!share) return;
+    let alive = true;
+    loadCatalog().then(() => {
+      if (!alive) return;
+      const found = [];
+      const missing = [];
+      for (const name of share.cars) {
+        const raw = findNamedCar(name);
+        if (!raw) { missing.push(name); continue; }
+        try {
+          const displayAvail = share.cond === "new" && raw.avail !== "used" ? "new" : "used";
+          found.push(buildCarDisplay({ ...raw, gates: raw.gates || [], displayAvail }, { ...EMPTY_ANSWERS, paymentMethod: share.pay }));
+        } catch {
+          missing.push(name);
+        }
+      }
+      setSharedCars(found);
+      setShareMissing(missing);
+      setShareReady(true);
+      setCompareOpen(true);
+      setStep(RESULTS_IDX);
+    });
+    return () => { alive = false; };
+  }, [share]);
+  useEffect(() => {
+    if (!compareOpen) return;
+    const cars = sharedCars.length ? sharedCars : picked;
+    if (cars.length < 2) return;
+    history.replaceState(history.state, "", shareLink(cars.map((c) => c.name), comparePay, compareCond));
+  }, [compareOpen, comparePay, compareCond, sharedCars, picked]);
+  const togglePick = (car) => setPicked((prev) => prev.some((c) => c._key === car._key) ? prev.filter((c) => c._key !== car._key) : prev.length >= 3 ? prev : [...prev, car]);
+  const isPicked = (car) => picked.some((c) => c._key === car._key);
 
   const currentStep = STEPS[step];
 
@@ -1614,6 +1825,13 @@ function CarMatchmaker({ onHome, onNavigate }) {
       visceral: c.visceral,
       watchOut: c.watchOut,
       proTip: c.proTip,
+      seats: c.seats,
+      reliability: c.reliability,
+      efficiency: c.efficiency,
+      mpg: c.mpg || null,
+      range: c.range || null,
+      power: carPowertrains(c),
+      awd: !!c.awd,
     };
   }
 
@@ -2311,6 +2529,17 @@ function CarMatchmaker({ onHome, onNavigate }) {
         );
 
       case "results":
+        if (compareOpen) {
+          const compareCars = sharedCars.length ? sharedCars : picked;
+          return (<>
+            {zeroInCar && <ZeroIn key={zeroInCar._key} car={zeroInCar} answers={{ ...answers, paymentMethod: comparePay }} onBack={() => history.back()} onNavigate={onNavigate} />}
+            {!zeroInCar && (!shareReady
+              ? <div style={{ fontSize: 14, color: C.dim, padding: "20px 0" }}>Loading this shortlist…</div>
+              : compareCars.length >= 2
+                ? <CompareView cars={compareCars} missing={shareMissing} pay={comparePay} cond={compareCond} onPay={setComparePay} onCond={setCompareCond} onBack={() => { setCompareOpen(false); if (!results) onHome && onHome(); }} onZeroIn={openZeroIn} />
+                : <div style={{ fontSize: 14, color: C.dim, lineHeight: 1.5, padding: "20px 0" }}>We couldn't reopen that shortlist.{shareMissing.length ? " Missing: " + shareMissing.join(", ") + "." : ""}</div>)}
+          </>);
+        }
         if (!results) return null;
         const finance = answers.paymentMethod === "finance";
         const lease = answers.paymentMethod === "lease";
@@ -2344,13 +2573,13 @@ function CarMatchmaker({ onHome, onNavigate }) {
             </div>
           )}
 
-          {results.cars.map((car, i) => <CarCard key={car._key} car={car} rank={i} finance={finance} lease={lease} onZeroIn={openZeroIn} />)}
+          {results.cars.map((car, i) => <CarCard key={car._key} car={car} rank={i} finance={finance} lease={lease} onZeroIn={openZeroIn} picked={isPicked(car)} onPick={togglePick} />)}
 
           {results.more && results.more.length > 0 && (
             <div style={{ marginTop: 30 }}>
               <div style={{ fontSize: 12, letterSpacing: 2, fontWeight: 700, color: "rgba(237,232,220,0.62)", marginBottom: 12 }}>A FEW MORE THAT FIT</div>
               {results.more.map((car) => (
-                <MoreMatch key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} />
+                <MoreMatch key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} picked={isPicked(car)} onPick={togglePick} />
               ))}
             </div>
           )}
@@ -2389,13 +2618,25 @@ function CarMatchmaker({ onHome, onNavigate }) {
                 marginBottom: 16, textAlign: "center" }}>
                 {batch.label}
               </div>
-              {batch.cars.map((car) => <CarCard key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} />)}
+              {batch.cars.map((car) => <CarCard key={car._key} car={car} finance={finance} lease={lease} onZeroIn={openZeroIn} picked={isPicked(car)} onPick={togglePick} />)}
             </div>
           ))}
 
+          {picked.length > 0 && (
+            <div style={{ position: "sticky", bottom: 12, marginTop: 18, padding: 12, borderRadius: 14, background: "#241f18", border: `1px solid ${C.line}` }}>
+              <div style={{ fontSize: 13, color: C.dim, marginBottom: 8 }}>{picked.length === 1 ? "Pick one or two more cars to compare." : picked.length + " cars selected."}</div>
+              <button type="button" disabled={picked.length < 2} onClick={() => {
+                const pay = answers.paymentMethod || "finance";
+                const cond = picked.every((c) => c.newOrUsed === "new") ? "new" : "used";
+                setComparePay(pay); setCompareCond(cond); setSharedCars([]); setCompareOpen(true);
+                history.replaceState(history.state, "", shareLink(picked.map((c) => c.name), pay, cond));
+              }} style={{ width: "100%", minHeight: 44, borderRadius: 12, border: "none", cursor: picked.length < 2 ? "default" : "pointer", background: picked.length < 2 ? "rgba(207,170,90,0.25)" : C.gold, color: "#1b1915", fontWeight: 700 }}>Compare side by side</button>
+            </div>
+          )}
+
           <div style={{ textAlign: "center", marginTop: 28, paddingBottom: 40 }}>
             <button onClick={() => { goTo(0); setExtraBatches([]); setLoadingMore(null);
-              setAnswers(EMPTY_ANSWERS); setResults(null); }} style={{
+              setAnswers(EMPTY_ANSWERS); setResults(null); setPicked([]); setCompareOpen(false); }} style={{
               padding: "14px 32px", borderRadius: 50, background: "transparent",
               border: "1.5px solid rgba(207,170,90,0.25)", color: "#cfaa5a", cursor: "pointer", fontSize: 14, fontWeight: 600 }}>Start Over</button>
           </div>
@@ -2416,7 +2657,7 @@ function CarMatchmaker({ onHome, onNavigate }) {
           background: "radial-gradient(circle, rgba(207,170,90,0.03) 0%, transparent 65%)", borderRadius: "50%" }} />
       </div>
 
-      <div style={{ position: "relative", zIndex: 1, maxWidth: 540,
+      <div style={{ position: "relative", zIndex: 1, maxWidth: compareOpen ? 760 : 540,
         margin: "0 auto", padding: "36px 20px", minHeight: "100vh" }}>
 
         {onHome && !zeroInCar && (
@@ -2535,7 +2776,8 @@ function Home({ go }) {
 
 export default function App() {
   // The current screen lives in browser history, so Back/forward and reloads behave.
-  const [nav, setNav] = useState(() => history.state || { view: "home" });
+  const [share] = useState(() => readShare());
+  const [nav, setNav] = useState(() => share ? { view: "matchmaker" } : (history.state || { view: "home" }));
   useEffect(() => {
     const onPop = (e) => setNav(e.state || { view: "home" });
     window.addEventListener("popstate", onPop);
@@ -2543,7 +2785,7 @@ export default function App() {
   }, []);
   const go = (view, deal) => { const st = { view, deal }; history.pushState(st, ""); setNav(st); window.scrollTo(0, 0); };
   const home = () => go("home");
-  if (nav.view === "matchmaker") return <CarMatchmaker onHome={home} onNavigate={go} />;
+  if (nav.view === "matchmaker") return <CarMatchmaker onHome={home} onNavigate={go} share={share} />;
   if (nav.view === "decoder") return <Suspense fallback={<Loading />}><DealDecoder key={nav.deal ? nav.deal.dealType + nav.deal.price : "example"} onHome={home} prefill={nav.deal} /></Suspense>;
   if (nav.view === "repair") return <Suspense fallback={<Loading />}><RepairCheck onHome={home} /></Suspense>;
   return <Home go={go} />;

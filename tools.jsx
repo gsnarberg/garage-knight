@@ -1,6 +1,18 @@
 // Deal Decoder + Repair Check. Loaded on demand from App.jsx, so the home page and
 // matchmaker don't download them until someone opens one of these tools.
 import { useState, useMemo } from "react";
+
+// Typical add-on ranges are estimates of common dealer markups, not quotes.
+const JUNK_FEES = [
+  { id: "etch", name: "VIN etching", why: "A tracking number scratched into the glass. The car already has a VIN, and this add-on is usually marked up far past the cost of doing it.", range: "Often a few hundred dollars. Typical estimate, not a quote.", say: "Please remove the VIN etching. I didn't ask for it." },
+  { id: "nitrogen", name: "Nitrogen in the tires", why: "Regular air is free at most gas stations and is already fine for everyday driving. Nitrogen is usually sold at a steep markup.", range: "Often about $100 to $300. Typical estimate, not a quote.", say: "Please take the nitrogen charge off. Regular air is fine." },
+  { id: "protect", name: "Paint or fabric protection", why: "Dealer coatings are often overpriced, and a careful wash does the same everyday job for most people.", range: "Often a few hundred dollars, sometimes more than $1,000. Typical estimate, not a quote.", say: "Please remove the paint and fabric protection. I don't want that add-on." },
+  { id: "prep", name: "Dealer prep or reconditioning fee", why: "Getting a car ready to sell is part of the dealer's job. A separate prep fee is often padding on top of the price.", range: "Often a few hundred dollars. Typical estimate, not a quote.", say: "Please remove the prep fee, or show me exactly what it covers." },
+  { id: "market", name: "Market adjustment", why: "This is an extra charge above the selling price. It is not a required fee, and you can ask for it to come off.", range: "Can add hundreds or thousands of dollars. Typical estimate, not a quote.", say: "Please remove the market adjustment. I'll pay the selling price, not a markup on top of it." },
+  { id: "doc", name: "Inflated paperwork fee", why: "A paperwork fee, sometimes called a doc fee, covers the dealer's forms. A modest fee can be normal. A very large one is often extra profit.", range: "Our fair-deal check uses about $150 as a reasonable paperwork fee. A much larger fee is worth questioning. Estimate, not a quote.", say: "What is the paperwork fee, and can you lower it to a normal amount?" },
+  { id: "warranty", name: "Extended warranty or service contract", why: "These are optional. Dealer contracts are often marked up, and you can usually buy coverage later if you still want it.", range: "Often $1,000 to $3,000 or more. Typical estimate, not a quote.", say: "Please remove the service contract. I don't want it in this deal." },
+  { id: "gap", name: "GAP insurance markup", why: "GAP can cover the difference if the car is totaled and you owe more than it is worth. Dealer GAP is often much more expensive than coverage from your own insurer.", range: "Dealer GAP is often several hundred dollars more than buying it elsewhere. Typical estimate, not a quote.", say: "Please remove the GAP charge. I'll check the price with my own insurer." },
+];
 import { C, money, num, cleanNum, Segmented, MathToggle, CheatSheet, LEASE, leaseMonthly } from "./App.jsx";
 
 export function analyzeDeal(inp) {
@@ -253,6 +265,9 @@ export function DealDecoder({ onHome, prefill }) {
   const [example, setExample] = useState(ex);
   // Optional fields fold away until needed; once open they stay open.
   const [more, setMore] = useState(ex || !!(prefill && (prefill.tradeValue || prefill.cashDown)));
+  const [checkedFees, setCheckedFees] = useState([]);
+  const toggleFee = (id) => setCheckedFees((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  const feeExtras = JUNK_FEES.filter((f) => checkedFees.includes(f.id)).map((f) => f.name + ": " + f.say);
   // Switching deal type moves an untouched term to that type's usual length.
   const pickType = (v) => { setDealType(v); if (["", "36", "60"].includes(termMonths)) setTermMonths(v === "finance" ? "60" : "36"); };
   const ed = (f) => (v) => { setExample(false); f(v); };
@@ -331,6 +346,33 @@ export function DealDecoder({ onHome, prefill }) {
         <Field label={'Other / "misc" fees'} v={otherFees} set={ed(setOtherFees)}
           help={`Extra add-ons and fees beyond the car — paint protection, VIN etching, and the dealer paperwork fee (often called a doc fee). Ask: "Give me the full out-the-door price — the total I pay to drive away, including every fee."`} />
       </div>}
+
+      <div style={{ border: `1px solid ${C.line}`, background: "rgba(255,255,255,0.02)", borderRadius: 16, padding: "16px 16px 8px", marginBottom: 16 }}>
+        <div style={{ fontSize: 12, letterSpacing: 1.5, fontWeight: 700, color: C.gold, marginBottom: 6 }}>CHECK FOR JUNK FEES</div>
+        <p style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5, margin: "0 0 10px" }}>Tap any add-on the dealer put on the deal. We'll say why it is usually a bad deal, and what to say back. Dollar ranges are typical estimates, not quotes.</p>
+        {JUNK_FEES.map((fee) => {
+          const on = checkedFees.includes(fee.id);
+          return (
+            <div key={fee.id} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0" }}>
+              <button type="button" onClick={() => toggleFee(fee.id)} aria-pressed={on} style={{ width: "100%", minHeight: 44, textAlign: "left", padding: "10px 12px", borderRadius: 12, cursor: "pointer", background: on ? "rgba(207,170,90,0.12)" : "transparent", color: C.text, border: `1px solid ${on ? "rgba(207,170,90,0.4)" : C.line}`, fontSize: 14.5, fontWeight: 650 }}>
+                {on ? "Checked: " : ""}{fee.name}
+              </button>
+              {on && (
+                <div style={{ fontSize: 13.5, color: C.dim, lineHeight: 1.5, padding: "8px 4px 4px" }}>
+                  <div>{fee.why}</div>
+                  <div style={{ marginTop: 4 }}>{fee.range}</div>
+                  <div style={{ marginTop: 6, color: C.text }}>Say this: "{fee.say}"</div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {checkedFees.length > 0 && (
+          <p style={{ fontSize: 13, color: C.faint, lineHeight: 1.45, margin: "8px 0 10px" }}>
+            {checkedFees.length} checked add-on{checkedFees.length === 1 ? "" : "s"}. These stay out of the total above unless the charges are already inside the numbers you typed. Ask for them to be removed before you sign.
+          </p>
+        )}
+      </div>
 
       {!ready && (
         <div style={{ border: `1px dashed ${C.line}`, borderRadius: 16, padding: "18px 20px", marginBottom: 16, fontSize: 14.5, color: C.dim, lineHeight: 1.5, textAlign: "center" }}>
@@ -431,7 +473,7 @@ export function DealDecoder({ onHome, prefill }) {
         </div>
       ))}
 
-      <CheatSheet carName={prefill?.carName || (example ? "Honda CR-V" : "This deal")} shopDesc="" pay={dealType === "cash" ? "cash" : dealType === "lease" ? "lease" : "finance"} price={num(price)} lease={dealType === "lease"} />
+      <CheatSheet carName={prefill?.carName || (example ? "Honda CR-V" : "This deal")} shopDesc="" pay={dealType === "cash" ? "cash" : dealType === "lease" ? "lease" : "finance"} price={num(price)} lease={dealType === "lease"} extras={feeExtras} />
 
       <NextSteps title="Before you sign" copyLabel="Copy my questions for the dealer" items={[
         "Ask for the out-the-door price in writing — the total to drive away, with every fee listed.",
